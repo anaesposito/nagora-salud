@@ -48,6 +48,33 @@ class PaymentRevisionTests(unittest.TestCase):
         row = self.state()['records'][0]
         return f'/api/movements/{ident}', row['settlements'][0]['id']
 
+    def test_recollect_after_reversing_partial_payment(self):
+        base, original = self.payment()
+        month_state = '/api/state?month=2020-02'
+
+        def check_amounts(expected_cash, expected_balance):
+            snapshot = self.client.call(month_state)
+            record = snapshot['records'][0]
+            self.assertEqual((record['cash'], record['balance']), (expected_cash, expected_balance))
+            totals = snapshot['totals']
+            self.assertEqual((totals['received'], totals['net'], totals['pending']),
+                             (expected_cash, expected_cash, expected_balance))
+            return record
+
+        check_amounts(2501, 7509)
+        reason = 'Cobro registrado por error'
+        self.client.call(f'{base}/payments/{original}/reverse', dict(version=0, note=reason))
+        check_amounts(0, 10010)
+        self.client.call(base+'/settle', dict(amount='40,07', day='2020-02-02', reason='Pago'))
+        record = check_amounts(4007, 6003)
+        replacement, = record['settlements']
+        self.assertNotEqual(replacement['id'], original)
+        self.assertEqual(replacement['amount'], 4007)
+        history = [(entry['payment'], entry['version'], entry['amount'], entry['note'])
+                   for entry in record['payment_history']]
+        self.assertEqual(history, [(original, 0, 2501, None), (original, 1, None, reason),
+                                   (replacement['id'], 0, 4007, None)])
+
     def test_correct_and_reverse_only_one_partial_payment(self):
         base, payment = self.payment()
         self.client.call(base+'/settle', dict(amount='40,07', day='2020-03-02', reason='Pago'))

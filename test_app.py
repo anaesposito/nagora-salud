@@ -66,6 +66,22 @@ class NagoraTests(unittest.TestCase):
         self.assertEqual((totals['received'],totals['pending'],totals['spent'],totals['net']),
                          (245000000,78000000,92000000,153000000))
 
+    def test_register_distinguishes_duplicate_and_other_integrity_errors(self):
+        other=Client(self.server)
+        duplicate=other.call('/api/register',self.credentials,400)
+        self.assertIn('cuenta con ese correo',duplicate['error'])
+        with connect(self.path) as db:
+            db.execute("""CREATE TRIGGER reject_registration BEFORE INSERT ON account
+                          WHEN NEW.demo=0 BEGIN SELECT RAISE(ABORT,'test constraint'); END""")
+        new=dict(self.credentials,email='new@example.test')
+        rejected=other.call('/api/register',new,400)
+        self.assertNotIn('Ya existe',rejected['error'])
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM account WHERE email=?',(new['email'],)).fetchone()[0],0)
+            db.execute('DROP TRIGGER reject_registration')
+        other.call('/api/register',new)
+        self.assertEqual(other.call('/api/state')['profile']['name'],'Ana')
+
     def test_paid_income_and_reload(self):
         self.movement(paid=True,paid_day=self.when)
         self.assertEqual(self.state()['totals']['received'],7000000)

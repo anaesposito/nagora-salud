@@ -140,7 +140,7 @@ function commitments() {
 let allIncome=false;
 function incomePage(items,pending,totals,hasMonthIncome) {
   const full=allIncome || Boolean(origin || status);
-  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : empty;
+  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p>';
   return `<div class="income-screen">
     <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1>Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
     <div class="income-top">

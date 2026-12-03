@@ -65,7 +65,7 @@ async function api(path, data) {
       auth();
       notify('Tu sesión venció. Volvé a ingresar.');
     }
-    throw new Error(result.error);
+    throw Object.assign(new Error(result.error),{status:response.status});
   }
   return result;
 }
@@ -89,6 +89,28 @@ function auth(register=false) {
     </form><div class="toolbar">${button(register?'login':'register',register?'Ya tengo cuenta':'Crear cuenta')}${button('demo','Probar con datos de ejemplo')}${register?'':button('reset','Recuperar contraseña')}</div>
     </section></main>`;
 }
+function paymentDetails(record) {
+  const {id,settlements,payment_history,void:cancelled} = record;
+  const active = settlements.filter(item=>item.reason==='Pago');
+  const adjustments = settlements.filter(item=>item.reason!=='Pago');
+  const rows = items => items.map(item=>`<li>${esc(item.reason)} · ${dateText(item.day)} · ${pesos(item.amount)}
+    ${!cancelled && item.reason==='Pago' ? button('correct-payment:'+id+':'+item.id,'Modificar cobro') : ''}</li>`).join('');
+  const history = new Map();
+  for (const event of payment_history) {
+    if (!history.has(event.payment)) history.set(event.payment,[]);
+    history.get(event.payment).push(event);
+  }
+  const changed = [...history.values()].filter(events=>events.length>1);
+  return `${active.length ? `<ul class="payment-list" aria-label="Cobros registrados">${rows(active)}</ul>` : ''}
+    ${adjustments.length ? `<ul class="payment-list" aria-label="Diferencias registradas">${rows(adjustments)}</ul>` : ''}
+    ${changed.length ? `<details class="payment-history"><summary>Historial de cambios en cobros</summary>
+      ${changed.map(events=>`<ol class="payment-list" aria-label="Cambios de un cobro">${events.map(event=>`<li>
+        <strong>${!event.version?'Cobro original':event.amount===null?'Cobro revertido':'Cobro corregido'}</strong>
+        ${event.amount===null?'':` · ${dateText(event.day)} · ${pesos(event.amount)}`}
+        ${event.note ? `<p>Motivo: ${esc(event.note)}</p><small>Cambio del ${dateText(event.created.slice(0,10))} (UTC)</small>` : ''}
+      </li>`).join('')}</ol>`).join('')}
+    </details>` : ''}`;
+}
 function entry(record, mode='') {
   const {id,kind,source,concept,day,due,payer_name,balance,amount,state:tag,void:cancelled,settlements} = record;
   const income = kind==='income';
@@ -96,7 +118,7 @@ function entry(record, mode='') {
     <div><strong>${pesos(mode==='pending'?balance:amount)}</strong> <span class="badge">${tag}</span></div></div>
     <details ${mode==='pending'?'open':''}><summary>Ver detalle y acciones</summary>
     <p>${balance && !cancelled?'Quedan '+pesos(balance)+(due?' · Fecha estimada '+dateText(due):''):''}</p>
-    ${settlements.map(item=>`<p>${esc(item.reason)} · ${dateText(item.day)} · ${pesos(item.amount)}</p>`).join('')}
+    ${income ? paymentDetails(record) : settlements.map(item=>`<p>${esc(item.reason)} · ${dateText(item.day)} · ${pesos(item.amount)}</p>`).join('')}
     ${!cancelled?`<div class="toolbar">
       ${balance?button('settle:'+id,income?'Registrar cobro':'Registrar pago',true):''}
       ${balance && income?button('adjust:'+id,'Registrar diferencia'):''}
@@ -126,6 +148,7 @@ function incomePage(items,pending,totals) {
       ${button('income',icon('plus')+' Registrar ingreso',true)}
     </div>
     <div class="income-body"><section class="income-list">
+      <div class="toolbar">${button('liquidations','Liquidaciones de pagadores')}</div>
       <header class="row"><h2>${full?'Movimientos':'Últimos ingresos'}</h2>${!origin&&!status&&items.length>4?button('income-list',allIncome?'Ver últimos':'Ver todos →'):''}</header>
       ${(full?items:items.slice(0,4)).map(r=>`<button class="income-line" type="button" data-action="show:${r.id}">
         <span class="symbol">${icon(sourceIcons[sources.indexOf(r.source)]||'coins')}</span>
@@ -168,7 +191,7 @@ function renderPage() {
   if (page==='Ingresos' || page==='Gastos') {
     const income = page==='Ingresos';
     const items = records.filter(r=>r.kind===(income?'income':'expense') &&
-      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month))) &&
+      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month)) || r.payment_history.some(s=>s.day?.startsWith(state.month))) &&
       (!income || ((!origin||r.source===origin)&&(!status||r.state===status))));
     if(income) return incomePage(items,pending,totals);
     return heading(income?'Ingresos y honorarios':'Mis gastos',income?'Registrá lo que ganaste y controlá lo que todavía te deben.':'Revisá lo que pagaste y lo que te falta pagar.',
@@ -192,7 +215,7 @@ function renderPage() {
   if(page==='Resultado') return heading('Resultado de mi actividad','Dos formas de mirar el mes.') +
     `<div class="toolbar">${period()}</div><div class="cards">${card('Me queda según registros',totals.net,'mint')}${card('Resultado de mi actividad',totals.activity)}</div>
     <section class="panel"><h2>¿Cómo se calcula?</h2><details><summary>Me queda según registros</summary><p>Cobros recibidos menos gastos pagados. Puede diferir del saldo de tu cuenta y de lo que queda después de impuestos.</p></details>
-    <details><summary>Resultado de mi actividad</summary><p>Honorarios y gastos según la fecha registrada. Los descuentos, retenciones y otros ajustes se restan en el mes en que los registraste.</p></details>
+    <details><summary>Resultado de mi actividad</summary><p>Honorarios y gastos según la fecha registrada. Los descuentos aceptados y otros ajustes se restan en el mes registrado. Las retenciones no se restan como pérdida definitiva ni aumentan caja.</p><p>Honorarios generados en el mes: ${pesos(totals.generated)}. Descuentos y ajustes del mes: ${pesos(totals.discounts)}.</p><p>Retenciones registradas acumuladas: ${pesos(totals.retained)}. Revisá su clasificación en las liquidaciones; no se presumen recuperadas ni perdidas.</p></details>
     <h3>Impuestos pendientes</h3><p>${pesos(sum(records.filter(r=>r.kind==='expense'&&r.source==='Impuestos'&&!r.void),'balance'))} · Se restan de “Me queda” cuando los pagás.</p></section>`;
   if(page==='Calendario') return heading('Próximos compromisos','Cobros, vencimientos y recordatorios.') +
     `<section class="panel"><h2>Fechas para tener en cuenta</h2>${commitments().map(item=>`<article class="entry row"><span>${dateText(item.day)} · ${esc(item.text)}</span>${button(item.action,item.label)}</article>`).join('')||'No hay compromisos con fecha.'}</section>`;
@@ -203,7 +226,9 @@ function renderPage() {
 }
 function render() {
   const pendingCount=state.records.filter(r=>r.kind==='income'&&!r.void&&r.balance).length;
-  layout.innerHTML=`<div class="shell"><aside>${brand}<nav aria-label="Secciones">${pages.map((name,i)=>`<button type="button" data-action="page:${name}" ${name===page?'aria-current="page"':''}>${icon(navIcons[i])}<span>${({Pendientes:'Cobros pendientes',Resultado:'Reportes'})[name]||name}</span>${name==='Pendientes'&&pendingCount?`<small class="nav-count">${pendingCount}</small>`:''}</button>`).join('')}</nav><div class="side-help">${button('page:Perfil','Ayuda')}</div></aside>
+  const primaryPages=['Inicio','Ingresos','Gastos'];
+  const navButton=name=>`<button type="button" data-action="page:${name}" ${name===page?'aria-current="page"':''}>${icon(navIcons[pages.indexOf(name)])}<span>${({Pendientes:'Cobros pendientes',Resultado:'Reportes'})[name]||name}</span>${name==='Pendientes'&&pendingCount?`<small class="nav-count">${pendingCount}</small>`:''}</button>`;
+  layout.innerHTML=`<div class="shell"><aside>${brand}<nav aria-label="Secciones">${primaryPages.map(navButton).join('')}<details class="nav-more" ${primaryPages.includes(page)?'':'open'}><summary>Más opciones</summary><div>${pages.filter(name=>!primaryPages.includes(name)).map(navButton).join('')}</div></details></nav><div class="side-help">${button('page:Perfil','Ayuda')}</div></aside>
     <main id="main" tabindex="-1"><header class="account-bar">${state.profile.demo?'<span class="demo-tag">Datos de ejemplo</span>':''}${button('page:Perfil',icon('people')+' '+esc((state.profile.demo?'Dr. ':'')+state.profile.name)+' ⌄')}</header>${renderPage()}</main></div>`;
 }
 function openDialog(title,html,wide=false) {
@@ -358,17 +383,47 @@ function registerIncome(source='',draft={}) {
   dialog.querySelector('.choices [aria-pressed="true"], .choices button')?.focus();
   if(source) dialog.querySelector('.choices [aria-pressed="true"]')?.focus();
 }
+function paymentForm(record, payment, reverse) {
+  if (!payment || record.void) throw new Error('Volvé a abrir el detalle del cobro.');
+  const route = `movements/${record.id}/payments/${payment.id}/${reverse?'reverse':'correct'}`;
+  const explanation = reverse
+    ? 'Este importe volverá a quedar pendiente. El cobro original seguirá en el historial.'
+    : 'El nuevo importe y la fecha actualizarán tus totales. El cobro original seguirá en el historial.';
+  const fields = reverse ? '' : field('Monto en pesos','amount',amountInput(payment.amount)) +
+    field('Fecha del cobro','day',payment.day,'date');
+  const alternate = reverse ? 'correct-payment' : 'reverse-payment';
+  openDialog(reverse?'Revertir cobro':'Modificar cobro',`
+    <p>Cobro registrado: <strong>${pesos(payment.amount)}</strong> · ${dateText(payment.day)}</p>
+    <p>${explanation}</p>
+    <form data-endpoint="${route}" data-payment-version="${payment.version}" data-payment-movement="${record.id}">
+      ${fields}
+      <label>Motivo<textarea name="note" rows="2" maxlength="120" required aria-describedby="payment-note-help"></textarea></label>
+      <small id="payment-note-help">Indicá el motivo del cambio sin incluir datos de pacientes.</small>
+      <p class="error" role="alert" tabindex="-1"></p>
+      <button class="primary">${reverse?'Confirmar reversión':'Guardar corrección'}</button>
+    </form>
+    <div class="toolbar">${button('show:'+record.id,'Volver al detalle')}
+      ${button(alternate+':'+record.id+':'+payment.id,reverse?'Volver a modificar':'Revertir cobro')}</div>`);
+  if (reverse) dialog.querySelector('[name="note"]').focus();
+  else dialog.querySelector('[name="day"]').max=state.today;
+}
+
 async function action(name) {
-  const [command,arg]=name.split(':');
+  const [command,arg,paymentId]=name.split(':');
   const r=state?.records.find(m=>String(m.id)===arg);
   switch(command) {
+    case 'liquidations': liquidationList(); break;
+    case 'liquidation-new': startLiquidation(); break;
+    case 'liquidation-show': liquidationDetail(Number(arg)); break;
+    case 'liquidation-edit': startLiquidation(Number(arg)); break;
+    case 'liquidation-back': liquidationBack(Number(arg)); break;
     case 'login': case 'register': auth(command==='register'); break;
     case 'reset':
       formDialog('Recuperar contraseña','reset',field('Correo electrónico','email','','email')+
         field('Código de recuperación','code')+field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
       break;
     case 'recovery':
-      formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Podés usarlo una sola vez para recuperar tu cuenta.</p>'+
+      formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Dura 30 días y podés usarlo una sola vez. Al generar uno nuevo, el anterior deja de funcionar.</p>'+
         field('Contraseña actual','password','','password'),'Generar código');
       break;
     case 'demo': await api('demo',{}); await refresh(); break;
@@ -393,14 +448,17 @@ async function action(name) {
     }
     case 'expense': movementForm('expense'); break;
     case 'edit': movementForm(r.kind,r.source,r); break;
-    case 'show': openDialog('Detalle del movimiento',entry(r,'pending')); break;
+    case 'show': openDialog('Detalle del movimiento','<p class="payment-feedback" role="status"></p>'+entry(r,'pending')); break;
+    case 'correct-payment': case 'reverse-payment':
+      paymentForm(r,r.settlements.find(item=>String(item.id)===paymentId),command==='reverse-payment');
+      break;
     case 'settle': case 'adjust':
       formDialog(command==='adjust'?'Registrar diferencia':r.kind==='income'?'Registrar cobro':'Registrar pago',
         'movements/'+arg+'/settle',`<p>Quedan <strong>${pesos(r.balance)}</strong></p>
         ${field('Monto en pesos','amount',command==='adjust'?'':amountInput(r.balance))}
         ${field('Fecha','day',state.today,'date')}
-        ${command==='adjust'?select('Motivo','reason',['Descuento','Retención','Débito','Ajuste']):'<input name="reason" type="hidden" value="Pago">'}
-        ${command==='adjust'?'<small>Si todavía esperás cobrar la diferencia, dejala pendiente y registrá solo lo que te pagaron.</small>':''}`);
+        ${command==='adjust'?select('Ajuste que aceptás descontar','reason',['Descuento','Débito','Ajuste']):'<input name="reason" type="hidden" value="Pago">'}
+        ${command==='adjust'?'<small>Si todavía esperás cobrar la diferencia, dejala pendiente. Las retenciones se registran y clasifican en Liquidaciones.</small>':''}`);
       break;
     case 'void': formDialog('Anular movimiento','movements/'+arg+'/void',`<p>Se quitará de los totales junto con sus pagos. Podés consultar el movimiento anulado después.</p>${field('Motivo','note')}`,'Confirmar anulación'); break;
     case 'remind': formDialog('Crear recordatorio','movements/'+arg+'/remind',field('¿Cuándo?','day',state.today,'date')+field('¿Qué querés recordar?','note',r.concept)); break;
@@ -442,6 +500,7 @@ document.addEventListener('change',async event=>{
 document.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target;
+  if (form.dataset.liquidationStep) { await submitLiquidation(form); return; }
   const submit=form.querySelector('button.primary');
   const errorBox=form.querySelector('.error');
   if(submit.disabled) return;
@@ -450,11 +509,20 @@ document.addEventListener('submit',async event=>{
   errorBox.textContent='';
   const data=Object.fromEntries(new FormData(form));
   for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
+  const paymentMovement = form.dataset.paymentMovement;
+  if (paymentMovement) {
+    data.version = Number(form.dataset.paymentVersion);
+    const payload = JSON.stringify(data);
+    if (form.dataset.payload !== payload) {
+      form.dataset.payload = payload;
+      form.dataset.key = crypto.randomUUID();
+    }
+  }
   data.key=form.dataset.key ||= crypto.randomUUID();
   try {
     const result=await api(form.dataset.endpoint,data);
     if(form.dataset.endpoint==='recovery') {
-      openDialog('Tu código de recuperación',`<p>Copiá este código y guardalo en un lugar seguro.</p>${field('Código','recovery-code',result.code)}`);
+      openDialog('Tu código de recuperación',`<p>Copiá este código y guardalo en un lugar seguro. Dura 30 días y sirve una sola vez.</p>${field('Código','recovery-code',result.code)}`);
       const codeField=dialog.querySelector('input');
       codeField.readOnly=true;
       codeField.focus();
@@ -468,6 +536,17 @@ document.addEventListener('submit',async event=>{
       notify('Contraseña actualizada. Ya podés ingresar.');
       return;
     }
+    if (paymentMovement) {
+      await refresh();
+      if (form.isConnected && dialog.open) {
+        await action('show:'+paymentMovement);
+        const history = dialog.querySelector('.payment-history');
+        if (history) history.open = true;
+        dialog.querySelector('.payment-feedback').textContent =
+          form.dataset.endpoint.endsWith('/reverse') ? 'Cobro revertido.' : 'Cobro corregido.';
+      }
+      return;
+    }
     if(dialog.open) dialog.close();
     const previous=state;
     if(form.dataset.endpoint==='movements') {
@@ -478,7 +557,20 @@ document.addEventListener('submit',async event=>{
     await refresh(month);
     document.querySelector('main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
-  } catch(error) { errorBox.textContent=error.message; }
+  } catch(error) {
+    errorBox.textContent=paymentMovement && error instanceof TypeError
+      ? 'No pudimos confirmar el cambio por un problema de conexión. Tus datos siguen acá. Revisá la conexión e intentá otra vez.'
+      : error.message;
+    if (paymentMovement) {
+      errorBox.focus();
+      if (error.status===409) await refresh().catch(()=>{});
+    }
+    errorBox.tabIndex=-1;
+    errorBox.id='form-error';
+    form.setAttribute('aria-describedby','form-error');
+    errorBox.focus();
+  }
   finally { submit.disabled=false; }
 });
 api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
+

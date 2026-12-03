@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 from uuid import uuid4
@@ -28,7 +29,7 @@ class Client:
         if response.getheader('Set-Cookie'):
             self.cookie = response.getheader('Set-Cookie').split(';')[0]
         connection.close()
-        if response.status != expected:
+        if response.status not in (expected if isinstance(expected, tuple) else (expected,)):
             raise AssertionError((path,response.status,raw))
         return json.loads(raw) if 'application/json' in response.getheader('Content-Type') else raw
 
@@ -65,6 +66,22 @@ class NagoraTests(unittest.TestCase):
         totals=self.state()['totals']
         self.assertEqual((totals['received'],totals['pending'],totals['spent'],totals['net']),
                          (245000000,78000000,92000000,153000000))
+
+    def test_register_distinguishes_duplicate_and_other_integrity_errors(self):
+        other=Client(self.server)
+        duplicate=other.call('/api/register',self.credentials,400)
+        self.assertIn('cuenta con ese correo',duplicate['error'])
+        with closing(connect(self.path)) as db, db:
+            db.execute("""CREATE TRIGGER reject_registration BEFORE INSERT ON account
+                          WHEN NEW.demo=0 BEGIN SELECT RAISE(ABORT,'test constraint'); END""")
+        new=dict(self.credentials,email='new@example.test')
+        rejected=other.call('/api/register',new,400)
+        self.assertNotIn('Ya existe',rejected['error'])
+        with closing(connect(self.path)) as db, db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM account WHERE email=?',(new['email'],)).fetchone()[0],0)
+            db.execute('DROP TRIGGER reject_registration')
+        other.call('/api/register',new)
+        self.assertEqual(other.call('/api/state')['profile']['name'],'Ana')
 
     def test_paid_income_and_reload(self):
         self.movement(paid=True,paid_day=self.when)
@@ -105,7 +122,7 @@ class NagoraTests(unittest.TestCase):
         self.client.call(base+'/void',dict(note='Carga errónea'))
         self.assertEqual(self.state()['records'][0]['state'],'Anulado')
         self.assertEqual(self.state()['totals']['received'],0)
-        with connect(self.path) as db:
+        with closing(connect(self.path)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM audit').fetchone()[0],5)
 
     def test_recurring_expense_settlement_and_reminder(self):
@@ -149,3 +166,4 @@ class NagoraTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+

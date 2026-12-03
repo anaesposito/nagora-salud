@@ -13,8 +13,29 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
 from domain import *
+from liquidations import save_liquidation, list_liquidations
 
-ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}
+ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/liquidations.js':('liquidations.js','text/javascript'),'/style.css':('style.css','text/css')}
+AUTH_WINDOW = 900
+RECOVERY_LIFETIME = 30 * 86400
+
+
+def allow_auth(database, address, email, now=None):
+    """Persist counters separately so rejected credentials cannot roll them back."""
+    now = int(time.time()) if now is None else now
+    buckets = [('ip:' + address, 100)]
+    if isinstance(email, str):
+        buckets.append(('account:' + email.strip().lower(), 20))
+    with closing(connect(database)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('DELETE FROM auth_attempt WHERE started<=?', (now - AUTH_WINDOW,))
+        allowed = True
+        for value, limit in buckets:
+            bucket = hashlib.sha256(value.encode()).hexdigest()
+            db.execute('INSERT INTO auth_attempt VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1', (bucket, now))
+            if db.execute('SELECT attempts FROM auth_attempt WHERE bucket=?', (bucket,)).fetchone()[0] > limit:
+                allowed = False
+        return allowed
 
 def password(value, salt):
     return hashlib.scrypt(value.encode(), salt=bytes.fromhex(salt), n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
@@ -33,6 +54,10 @@ def valid_password(value, stored):
     return hmac.compare_digest(password(value,salt),digest)
 
 class App(BaseHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        # Do not record query strings, account identifiers, cookies or bodies.
+        self.log_message('request %s %s', self.command, code)
+
     def respond(self, status, payload, mime='application/json', cookie=None):
         body = json.dumps(payload, ensure_ascii=False).encode() if mime=='application/json' else payload
         self.send_response(status)
@@ -71,15 +96,23 @@ class App(BaseHTTPRequestHandler):
                 return
             data = {}
             if write:
-                if self.headers.get('Origin') != self.server.origin:
-                    self.respond(403,{'error':'La solicitud debe salir de Nagora Salud.'})
-                    return
                 length = int(self.headers.get('Content-Length','0'))
                 if self.headers.get_content_type()!='application/json' or not 0 < length <= 16384:
                     raise ValueError('La solicitud tiene un formato o tamaño inválido.')
-                data = json.loads(self.rfile.read(length))
+                # Consume only the bounded body before closing a rejected request:
+                # unread bytes can reset the socket and hide the 403 on Windows.
+                self.connection.settimeout(5)
+                raw = self.rfile.read(length)
+                if self.headers.get('Origin') != self.server.origin:
+                    self.respond(403,{'error':'La solicitud debe salir de Nagora Salud.'})
+                    return
+                data = json.loads(raw)
                 if not isinstance(data,dict):
                     raise ValueError('Solicitud inválida.')
+                if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo'):
+                    if not allow_auth(self.server.database, self.client_address[0], data.get('email')):
+                        self.respond(429, {'error':'Hubo muchos intentos. Esperá 15 minutos y volvé a intentar.'})
+                        return
             with closing(connect(self.server.database)) as db, db:
                 if write or path=='/api/state':
                     db.execute('BEGIN IMMEDIATE')
@@ -89,9 +122,16 @@ class App(BaseHTTPRequestHandler):
             self.respond(401,{'error':'Ingresá a tu cuenta para continuar.'})
         except LookupError as error:
             self.respond(404,{'error':str(error)})
-        except (ValueError, TypeError, sqlite3.IntegrityError) as error:
-            message = 'Ya existe un registro con esos datos.' if isinstance(error,sqlite3.IntegrityError) else str(error)
-            self.respond(400,{'error':message})
+        except PaymentConflict as error:
+            self.respond(409,{'error':str(error)})
+        except sqlite3.IntegrityError as error:
+            if write and path == '/api/register' and str(error) == 'UNIQUE constraint failed: account.email':
+                self.respond(400,{'error':'Ya existe una cuenta con ese correo. Ingresá o recuperá tu contraseña.'})
+            else:
+                self.log_error('integrity_error %s',getattr(error,'sqlite_errorname','SQLITE_CONSTRAINT'))
+                self.respond(400,{'error':'No pudimos guardar los datos. Revisalos o probá de nuevo.'})
+        except (ValueError, TypeError) as error:
+            self.respond(400,{'error':str(error)})
         except Exception as error:
             self.log_error('request_failed %s',type(error).__name__)
             self.respond(500,{'error':'No pudimos completar la operación. Probá de nuevo.'})
@@ -108,7 +148,7 @@ class App(BaseHTTPRequestHandler):
             email=label(data.get('email'),254).lower()
             code=label(data.get('code'),64)
             new_secret=read_password(data.get('password'))
-            recovery=db.execute('SELECT a.id,r.digest FROM account a JOIN recovery r ON a.id=r.owner WHERE a.email=? AND a.demo=0',(email,)).fetchone()
+            recovery=db.execute('SELECT a.id,r.digest FROM account a JOIN recovery r ON a.id=r.owner WHERE a.email=? AND a.demo=0 AND r.expires>?',(email,int(time.time()))).fetchone()
             digest=hashlib.sha256(code.encode()).hexdigest()
             if not recovery or not hmac.compare_digest(digest,recovery['digest']):
                 raise ValueError('El correo o código de recuperación es incorrecto.')
@@ -151,6 +191,7 @@ class App(BaseHTTPRequestHandler):
             repeat_expenses(db,owner)
             records,totals=snapshot(db,owner,month)
             return dict(profile=dict(name=account['name'],demo=bool(account['demo'])),records=records,totals=totals,
+                        liquidations=list_liquidations(db,owner),
                         payers=[dict(r) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
                         reminders=[dict(r) for r in db.execute('SELECT * FROM reminder WHERE owner=? AND done=0 ORDER BY day',(owner,))],
                         today=today().isoformat(),month=month),None
@@ -161,9 +202,21 @@ class App(BaseHTTPRequestHandler):
             if account['demo'] or not valid_password(current,account['secret']):
                 raise ValueError('La contraseña es incorrecta.')
             code=secrets.token_urlsafe(24)
-            db.execute('INSERT OR REPLACE INTO recovery VALUES(?,?)',(owner,hashlib.sha256(code.encode()).hexdigest()))
-            return {'code':code},None
+            expires = int(time.time()) + RECOVERY_LIFETIME
+            db.execute('INSERT OR REPLACE INTO recovery(owner,digest,expires) VALUES(?,?,?)',(owner,hashlib.sha256(code.encode()).hexdigest(),expires))
+            return {'code':code,'expires':expires},None
+        payment = re.fullmatch(r'/api/movements/([0-9]{1,15})/payments/([0-9]{1,15})/(correct|reverse)',path)
+        if payment:
+            revise_payment(db,owner,int(payment[1]),int(payment[2]),payment[3],data)
+            return {'ok':True},None
+        liquidation = re.fullmatch(r'/api/liquidations/([0-9]{1,15})/correct',path)
+        if path=='/api/liquidations' or liquidation:
+            return save_liquidation(db,owner,data,int(liquidation[1]) if liquidation else None),None
         key = label(data.get('key'),80)
+        if db.execute('SELECT 1 FROM liquidation_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
+            raise PaymentConflict('Esta solicitud ya se usó para una liquidación.')
+        if db.execute('SELECT 1 FROM payment_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
+            raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
         if db.execute('SELECT 1 FROM request WHERE owner=? AND key=?',(owner,key)).fetchone():
             return {'ok':True},None
         db.execute('INSERT INTO request VALUES(?,?)',(owner,key))
@@ -206,6 +259,7 @@ class App(BaseHTTPRequestHandler):
         return {'ok':True},None
 
 def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None):
+    argentina_timezone()
     initialize(database)
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
@@ -226,3 +280,4 @@ if __name__=='__main__':
                      cert=os.getenv('NAGORA_CERT'),key=os.getenv('NAGORA_KEY')) as server:
         print(f'Nagora Salud en {server.origin}',flush=True)
         server.serve_forever()
+

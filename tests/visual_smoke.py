@@ -1,17 +1,25 @@
 """Browser smoke tests against the actual local Nagora Salud server."""
 import asyncio
 import os
+import json
 from pathlib import Path
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 BASE = os.getenv("NAGORA_TEST_URL", "http://127.0.0.1:8000")
 OUT = Path(os.getenv("NAGORA_SCREENSHOT_DIR", "artifacts/visual"))
 OUT.mkdir(parents=True, exist_ok=True)
 
+async def audit_accessibility(page, name):
+    if os.getenv('NAGORA_AXE_PATH'):
+        await page.evaluate(Path(os.environ['NAGORA_AXE_PATH']).read_text(encoding='utf-8'))
+        audit = await page.evaluate("async () => await axe.run(document, {runOnly: {type:'tag', values:['wcag2a','wcag2aa','wcag21aa','wcag22aa']}})")
+        (OUT / f'accessibility-{name}.json').write_text(json.dumps(audit, ensure_ascii=False), encoding='utf-8')
+        assert not audit['violations'], [(v['id'], v['help']) for v in audit['violations']]
+
 async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
-        for width, height in [(360, 800), (390, 844), (768, 1024), (1366, 900)]:
+        for width, height in [(320, 800), (360, 800), (375, 812), (390, 844), (768, 1024), (1280, 900), (1366, 900)]:
             page = await browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
             errors = []
             page.on("pageerror", lambda err: errors.append(str(err)))
@@ -36,6 +44,16 @@ async def main():
             assert metrics["kpiAmountsFit"], f"Financial amounts wrap or overflow at {width}: {metrics}"
             assert not errors, f"JavaScript errors at {width}: {errors}"
             print(f"PASS {width}px: {metrics}")
+            await audit_accessibility(page, f'home-{width}')
+            for section in ('Ingresos', 'Gastos'):
+                await page.locator(f'[data-action="page:{section}"]').first.click()
+                await page.screenshot(path=str(OUT / f'{section.lower()}-{width}.png'), full_page=True)
+                assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f'{section} overflows at {width}'
+                await audit_accessibility(page, f'{section.lower()}-{width}')
+            assert not errors, f'JavaScript errors after navigation at {width}: {errors}'
+            await page.locator('.nav-more > summary').click()
+            for section in ('Pendientes','Convenios','Resultado','Calendario','Perfil'):
+                assert await page.locator(f'.nav-more [data-action="page:{section}"]').is_visible()
             await page.close()
 
         # Functional smoke: persist an income and expense through the UI.
@@ -74,7 +92,9 @@ async def main():
         await invalid_form.locator('[name="concept"]').fill("QA monto inválido")
         await invalid_form.locator('[name="amount"]').fill("0")
         await invalid_form.get_by_role("button", name="Guardar gasto").click()
-        await invalid_form.locator('[role="alert"]').wait_for(timeout=10000)
+        await expect(invalid_form.locator('[role="alert"]')).not_to_be_empty(timeout=10000)
+        await expect(invalid_form.locator('[role="alert"]')).to_be_focused(timeout=10000)
+        await audit_accessibility(page, 'expense-error-390')
         invalid_state = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
         assert len(invalid_state) == len(after), "Invalid amount unexpectedly persisted"
         assert not any(x["concept"] == "QA monto inválido" for x in invalid_state)
@@ -94,7 +114,35 @@ async def main():
         assert next(x for x in edited if x["id"] == expense["id"])["amount"] == 340000, "Expense edit not persisted"
         print("PASS expense amount edited and persisted")
 
+        # Verify the browser workflow for a partial collection (PR #32).
+        await page.locator('[data-action="page:Inicio"]').first.click()
+        await page.locator('main [data-action="income"]').click()
+        await page.locator('dialog [data-action="source:2"]').click()
+        unpaid_form = page.locator('dialog form[data-endpoint="movements"]')
+        await unpaid_form.locator('[name="concept"]').fill('QA cobro parcial')
+        await unpaid_form.locator('[name="amount"]').fill('10000')
+        await unpaid_form.locator('[name="paid"][value="off"]').check()
+        await unpaid_form.get_by_role('button', name='Guardar ingreso', exact=True).click()
+        await expect(page.get_by_text('QA cobro parcial', exact=True).first).to_be_visible()
+        unpaid = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+        income = next(record for record in unpaid if record['concept'] == 'QA cobro parcial')
+        assert (income['cash'], income['balance'], income['state']) == (0, 1000000, 'Por cobrar')
+        await page.locator('[data-action="page:Inicio"]').first.click()
+        await page.get_by_role('button', name='Revisar cobros pendientes', exact=True).click()
+        await expect(page.get_by_role('heading', name='Dinero que me deben', exact=True)).to_be_visible()
+        partial_entry = page.locator('main article.entry').filter(has=page.get_by_role('heading', name='QA cobro parcial', exact=True))
+        await partial_entry.get_by_role('button', name='Registrar cobro', exact=True).click()
+        payment_form = page.locator(f'dialog form[data-endpoint="movements/{income["id"]}/settle"]')
+        await payment_form.locator('[name="amount"]').fill('4000')
+        await payment_form.get_by_role('button', name='Guardar', exact=True).click()
+        await expect(partial_entry.get_by_text('Parcialmente cobrado', exact=True)).to_be_visible()
+        collected = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+        result = next(record for record in collected if record['id'] == income['id'])
+        assert (result['cash'], result['balance'], result['state']) == (400000, 600000, 'Parcialmente cobrado')
+        print('PASS partial collection: 4000 paid, 6000 pending, correct status')
+
         await browser.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
+

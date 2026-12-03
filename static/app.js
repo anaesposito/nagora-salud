@@ -226,7 +226,9 @@ function renderPage() {
 }
 function render() {
   const pendingCount=state.records.filter(r=>r.kind==='income'&&!r.void&&r.balance).length;
-  layout.innerHTML=`<div class="shell"><aside>${brand}<nav aria-label="Secciones">${pages.map((name,i)=>`<button type="button" data-action="page:${name}" ${name===page?'aria-current="page"':''}>${icon(navIcons[i])}<span>${({Pendientes:'Cobros pendientes',Resultado:'Reportes'})[name]||name}</span>${name==='Pendientes'&&pendingCount?`<small class="nav-count">${pendingCount}</small>`:''}</button>`).join('')}</nav><div class="side-help">${button('page:Perfil','Ayuda')}</div></aside>
+  const primaryPages=['Inicio','Ingresos','Gastos'];
+  const navButton=name=>`<button type="button" data-action="page:${name}" ${name===page?'aria-current="page"':''}>${icon(navIcons[pages.indexOf(name)])}<span>${({Pendientes:'Cobros pendientes',Resultado:'Reportes'})[name]||name}</span>${name==='Pendientes'&&pendingCount?`<small class="nav-count">${pendingCount}</small>`:''}</button>`;
+  layout.innerHTML=`<div class="shell"><aside>${brand}<nav aria-label="Secciones">${primaryPages.map(navButton).join('')}<details class="nav-more" ${primaryPages.includes(page)?'':'open'}><summary>Más opciones</summary><div>${pages.filter(name=>!primaryPages.includes(name)).map(navButton).join('')}</div></details></nav><div class="side-help">${button('page:Perfil','Ayuda')}</div></aside>
     <main id="main" tabindex="-1"><header class="account-bar">${state.profile.demo?'<span class="demo-tag">Datos de ejemplo</span>':''}${button('page:Perfil',icon('people')+' '+esc((state.profile.demo?'Dr. ':'')+state.profile.name)+' ⌄')}</header>${renderPage()}</main></div>`;
 }
 function openDialog(title,html,wide=false) {
@@ -421,7 +423,7 @@ async function action(name) {
         field('Código de recuperación','code')+field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
       break;
     case 'recovery':
-      formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Podés usarlo una sola vez para recuperar tu cuenta.</p>'+
+      formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Dura 30 días y podés usarlo una sola vez. Al generar uno nuevo, el anterior deja de funcionar.</p>'+
         field('Contraseña actual','password','','password'),'Generar código');
       break;
     case 'demo': await api('demo',{}); await refresh(); break;
@@ -520,7 +522,7 @@ document.addEventListener('submit',async event=>{
   try {
     const result=await api(form.dataset.endpoint,data);
     if(form.dataset.endpoint==='recovery') {
-      openDialog('Tu código de recuperación',`<p>Copiá este código y guardalo en un lugar seguro.</p>${field('Código','recovery-code',result.code)}`);
+      openDialog('Tu código de recuperación',`<p>Copiá este código y guardalo en un lugar seguro. Dura 30 días y sirve una sola vez.</p>${field('Código','recovery-code',result.code)}`);
       const codeField=dialog.querySelector('input');
       codeField.readOnly=true;
       codeField.focus();
@@ -563,7 +565,12 @@ document.addEventListener('submit',async event=>{
       errorBox.focus();
       if (error.status===409) await refresh().catch(()=>{});
     }
+    errorBox.tabIndex=-1;
+    errorBox.id='form-error';
+    form.setAttribute('aria-describedby','form-error');
+    errorBox.focus();
   }
   finally { submit.disabled=false; }
 });
 api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
+

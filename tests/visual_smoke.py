@@ -114,6 +114,33 @@ async def main():
         assert next(x for x in edited if x["id"] == expense["id"])["amount"] == 340000, "Expense edit not persisted"
         print("PASS expense amount edited and persisted")
 
+        # Verify the browser workflow for a partial collection (PR #32).
+        await page.locator('[data-action="page:Inicio"]').first.click()
+        await page.locator('main [data-action="income"]').click()
+        await page.locator('dialog [data-action="source:2"]').click()
+        unpaid_form = page.locator('dialog form[data-endpoint="movements"]')
+        await unpaid_form.locator('[name="concept"]').fill('QA cobro parcial')
+        await unpaid_form.locator('[name="amount"]').fill('10000')
+        await unpaid_form.locator('[name="paid"][value="off"]').check()
+        await unpaid_form.get_by_role('button', name='Guardar ingreso', exact=True).click()
+        await expect(page.get_by_text('QA cobro parcial', exact=True).first).to_be_visible()
+        unpaid = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+        income = next(record for record in unpaid if record['concept'] == 'QA cobro parcial')
+        assert (income['cash'], income['balance'], income['state']) == (0, 1000000, 'Por cobrar')
+        await page.locator('[data-action="page:Inicio"]').first.click()
+        await page.get_by_role('button', name='Revisar cobros pendientes', exact=True).click()
+        await expect(page.get_by_role('heading', name='Dinero que me deben', exact=True)).to_be_visible()
+        partial_entry = page.locator('main article.entry').filter(has=page.get_by_role('heading', name='QA cobro parcial', exact=True))
+        await partial_entry.get_by_role('button', name='Registrar cobro', exact=True).click()
+        payment_form = page.locator(f'dialog form[data-endpoint="movements/{income["id"]}/settle"]')
+        await payment_form.locator('[name="amount"]').fill('4000')
+        await payment_form.get_by_role('button', name='Guardar', exact=True).click()
+        await expect(partial_entry.get_by_text('Parcialmente cobrado', exact=True)).to_be_visible()
+        collected = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+        result = next(record for record in collected if record['id'] == income['id'])
+        assert (result['cash'], result['balance'], result['state']) == (400000, 600000, 'Parcialmente cobrado')
+        print('PASS partial collection: 4000 paid, 6000 pending, correct status')
+
         await browser.close()
 
 if __name__ == "__main__":

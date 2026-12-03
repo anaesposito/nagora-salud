@@ -89,9 +89,14 @@ class App(BaseHTTPRequestHandler):
             self.respond(401,{'error':'Ingresá a tu cuenta para continuar.'})
         except LookupError as error:
             self.respond(404,{'error':str(error)})
-        except (ValueError, TypeError, sqlite3.IntegrityError) as error:
-            message = 'Ya existe un registro con esos datos.' if isinstance(error,sqlite3.IntegrityError) else str(error)
-            self.respond(400,{'error':message})
+        except sqlite3.IntegrityError as error:
+            if write and path == '/api/register' and str(error) == 'UNIQUE constraint failed: account.email':
+                self.respond(400,{'error':'Ya existe una cuenta con ese correo. Ingresá o recuperá tu contraseña.'})
+            else:
+                self.log_error('integrity_error %s',getattr(error,'sqlite_errorname','SQLITE_CONSTRAINT'))
+                self.respond(400,{'error':'No pudimos guardar los datos. Revisalos o probá de nuevo.'})
+        except (ValueError, TypeError) as error:
+            self.respond(400,{'error':str(error)})
         except Exception as error:
             self.log_error('request_failed %s',type(error).__name__)
             self.respond(500,{'error':'No pudimos completar la operación. Probá de nuevo.'})

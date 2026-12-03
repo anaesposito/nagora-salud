@@ -141,6 +141,31 @@ async def main():
         assert (result['cash'], result['balance'], result['state']) == (400000, 600000, 'Parcialmente cobrado')
         print('PASS partial collection: 4000 paid, 6000 pending, correct status')
 
+        # Distinguish filtered-out incomes from an empty month (#19).
+        await page.locator('[data-action="page:Ingresos"]').first.click()
+        income_list = page.locator('.income-list')
+        month = page.locator('[name="month"]')
+        selected_month = await month.input_value()
+        await expect(income_list.get_by_text('QA cobro parcial', exact=True)).to_be_visible()
+        other_income = page.locator('[data-action="origin:3"]')
+        status_filter = page.locator('[name="filter-state"]')
+        await other_income.click()
+        await status_filter.select_option(label='Anulado')
+        no_matches = income_list.get_by_text('No hay ingresos que coincidan con estos filtros.', exact=True)
+        clear_filters = income_list.get_by_role('button', name='Quitar filtros', exact=True)
+        await expect(no_matches).to_be_visible()
+        await clear_filters.click()
+        await expect(month).to_have_value(selected_month)
+        await expect(other_income).to_have_attribute('aria-pressed', 'false')
+        await expect(status_filter).to_have_value('')
+        await expect(income_list.get_by_text('QA cobro parcial', exact=True)).to_be_visible()
+        await expect(page.locator('main')).to_be_focused()
+        await status_filter.select_option(label='Anulado')
+        await month.fill('2000-01')
+        await expect(income_list.get_by_text('Todavía no hay movimientos para mostrar.', exact=True)).to_be_visible()
+        await expect(clear_filters).to_have_count(0)
+        print('PASS filtered income empty state and clear filters without changing month')
+
         await browser.close()
 
 if __name__ == "__main__":

@@ -138,8 +138,9 @@ function commitments() {
   ].sort((a,b)=>a.day.localeCompare(b.day));
 }
 let allIncome=false;
-function incomePage(items,pending,totals) {
+function incomePage(items,pending,totals,hasMonthIncome) {
   const full=allIncome || Boolean(origin || status);
+  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p>';
   return `<div class="income-screen">
     <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1>Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
     <div class="income-top">
@@ -155,7 +156,7 @@ function incomePage(items,pending,totals) {
         <span class="income-label"><strong>${esc(r.payer_name||r.source)}</strong><small>${esc(r.concept)}</small></span>
         <time datetime="${r.day}">${new Intl.DateTimeFormat('es-AR',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(r.day+'T00:00:00Z'))}</time>
         <strong>${pesos(r.amount)}</strong><span class="badge ${r.balance&&!r.void?'waiting':''}">${r.state}</span>
-      </button>`).join('')||empty}
+      </button>`).join('')||emptyIncome}
     </section><section class="income-filters" aria-label="Filtros">
       <h2>${icon('filter')} Filtrar por…</h2>
       ${sources.map((source,i)=>`<button type="button" data-action="origin:${i}" aria-pressed="${origin===source}">${icon(sourceIcons[i])}<span>${source}</span><span aria-hidden="true">›</span></button>`).join('')}
@@ -190,10 +191,10 @@ function renderPage() {
   }
   if (page==='Ingresos' || page==='Gastos') {
     const income = page==='Ingresos';
-    const items = records.filter(r=>r.kind===(income?'income':'expense') &&
-      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month)) || r.payment_history.some(s=>s.day?.startsWith(state.month))) &&
-      (!income || ((!origin||r.source===origin)&&(!status||r.state===status))));
-    if(income) return incomePage(items,pending,totals);
+    const monthItems = records.filter(r=>r.kind===(income?'income':'expense') &&
+      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month)) || r.payment_history.some(s=>s.day?.startsWith(state.month))));
+    const items = income ? monthItems.filter(r=>(!origin||r.source===origin)&&(!status||r.state===status)) : monthItems;
+    if(income) return incomePage(items,pending,totals,monthItems.length>0);
     return heading(income?'Ingresos y honorarios':'Mis gastos',income?'Registrá lo que ganaste y controlá lo que todavía te deben.':'Revisá lo que pagaste y lo que te falta pagar.',
       button(income?'income':'expense',income?'+ Registrar ingreso':'+ Registrar gasto',true)) +
       `<div class="toolbar">${period()}${income?select('Origen','filter-source',[['','Todos'],...sources],origin)+select('Estado','filter-state',[['','Todos'],'Por cobrar','Cobrado','Parcialmente cobrado','Cerrado con ajuste','Anulado'],status):''}</div>
@@ -439,6 +440,7 @@ async function action(name) {
       break;
     }
     case 'income-list': allIncome=!allIncome; render(); document.querySelector('.income-list header button')?.focus(); break;
+    case 'clear-income-filters': origin=''; status=''; render(); document.querySelector('main').focus(); break;
     case 'origin': {
       const source=sources[Number(arg)];
       origin=origin===source?'':source;

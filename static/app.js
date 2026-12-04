@@ -6,6 +6,7 @@ const sources = ['Obra social','Prepaga','Particular','Otro'];
 const categories = ['Alquiler','Servicios','Insumos','Matrícula profesional','Equipamiento','Impuestos','Software','Otros'];
 const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil'];
 let demoOnly=false;
+let pendingIncomeMonth = '';
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const pesos = cents => {
@@ -71,9 +72,11 @@ async function api(path, data) {
 }
 async function refresh(month=state?.month) {
   state = await api('state'+(month?'?month='+encodeURIComponent(month):''));
+  if (state.month === pendingIncomeMonth) pendingIncomeMonth = '';
   render();
 }
 function auth(register=false) {
+  pendingIncomeMonth = '';
   if(demoOnly) {
     layout.innerHTML=`<main id="main" class="auth" tabindex="-1">${brand}<section class="panel"><h1>Probá Nagora Salud</h1><p>Usá datos ficticios. Cada sesión de prueba es independiente y los cambios pueden perderse si el servicio se reinicia.</p>${button('demo','Entrar a la demo',true)}</section></main>`;
     return;
@@ -139,6 +142,11 @@ function commitments() {
 }
 let allIncome=false;
 function incomePage(items,pending,totals,hasMonthIncome) {
+  if (pendingIncomeMonth) {
+    return `<h1 tabindex="-1">Ingresos y honorarios</h1><section class="panel">
+      <p role="status">El ingreso se guardó. No pudimos actualizar el listado.</p>
+      ${button('refresh-income','Actualizar listado',true)}</section>`;
+  }
   const full=allIncome || Boolean(origin || status);
   const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p><p>Usá «Registrar ingreso» para empezar.</p>';
   return `<div class="income-screen">
@@ -442,6 +450,17 @@ async function action(name) {
     case 'demo': await api('demo',{}); await refresh(); break;
     case 'logout': await api('logout',{}); state=null; page='Inicio'; origin=''; status=''; auth(); break;
     case 'page': page=arg; render(); document.querySelector('main').focus(); break;
+    case 'refresh-income':
+      if (pendingIncomeMonth) {
+        try {
+          await refresh(pendingIncomeMonth);
+          if (page === 'Ingresos') document.querySelector('main h1').focus();
+        } catch (error) {
+          if (!state) throw error;
+          notify('El listado sigue sin actualizarse. Podés volver a intentarlo.');
+        }
+      }
+      break;
     case 'close': dialog.close(); break;
     case 'voice-listen': listenToMovement(); break;
     case 'voice-apply': applyMovementPhrase(); break;
@@ -568,8 +587,16 @@ document.addEventListener('submit',async event=>{
       origin=''; status='';
     }
     const month=form.dataset.endpoint==='movements'?data.day.slice(0,7):previous?.month;
-    await refresh(month);
     const savedIncome = form.dataset.endpoint === 'movements' && data.kind === 'income';
+    try {
+      await refresh(month);
+    } catch (error) {
+      if (!savedIncome || !state) throw error;
+      pendingIncomeMonth = month;
+      render();
+      layout.querySelector('[data-action="refresh-income"]')?.focus();
+      return;
+    }
     document.querySelector(savedIncome ? 'main h1' : 'main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
   } catch(error) {

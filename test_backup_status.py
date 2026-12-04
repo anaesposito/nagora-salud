@@ -51,7 +51,7 @@ class BackupStatusTests(unittest.TestCase):
         with patch('backup_worker.os.link',side_effect=OSError('synthetic failure')):
             with self.assertRaises(OSError):
                 run_once(self.source,self.dest,now=self.now+1)
-        self.assertEqual(list(self.dest.iterdir()),[first])
+        self.assertEqual([p.name for p in self.dest.iterdir()], [first.name])
         self.assertEqual(check_backup(self.dest, now=self.now+1), ('healthy',1))
 
     def test_corruption_newest_does_not_fall_back_to_older_copy(self):

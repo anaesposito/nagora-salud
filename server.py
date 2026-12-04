@@ -23,13 +23,13 @@ AUTH_WINDOW = 900
 RECOVERY_LIFETIME = 30 * 86400
 
 
-def allow_auth(database, address, email, now=None):
+def allow_auth(database, address, email, now=None, connection_factory=None):
     """Persist counters separately so rejected credentials cannot roll them back."""
     now = int(time.time()) if now is None else now
     buckets = [('ip:' + address, 100)]
     if isinstance(email, str):
         buckets.append(('account:' + email.strip().lower(), 20))
-    with closing(connect(database)) as db, db:
+    with closing((connection_factory or connect)(database)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('DELETE FROM auth_attempt WHERE started<=?', (now - AUTH_WINDOW,))
         allowed = True
@@ -121,10 +121,10 @@ class App(BaseHTTPRequestHandler):
                     raise ValueError('Solicitud inválida.')
                 if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo',
                             '/api/recovery/email/request', '/api/recovery/email/reset'):
-                    if not allow_auth(self.server.database, self.client_address[0], data.get('email')):
+                    if not allow_auth(self.server.database, self.client_address[0], data.get('email'), connection_factory=self.server.connection_factory):
                         self.respond(429, {'error':'Hubo muchos intentos. Esperá 15 minutos y volvé a intentar.'})
                         return
-            with closing(connect(self.server.database)) as db, db:
+            with closing(self.server.connection_factory(self.server.database)) as db, db:
                 if write or path=='/api/state':
                     db.execute('BEGIN IMMEDIATE')
                 elif path=='/api/contacts' or re.fullmatch(r'/api/contacts/[0-9]{1,15}',path):
@@ -329,11 +329,24 @@ class App(BaseHTTPRequestHandler):
             raise LookupError('Página inexistente.')
         return {'ok':True},None
 
-def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None):
+def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None,qa_storage=None):
     argentina_timezone()
-    initialize(database)
+    if qa_storage is None:
+        initialize(database)
+        connection_factory = connect
+    else:
+        # Explicit QA backend injection is never available on public bindings.
+        expected_origin = f'http://127.0.0.1:{port}'
+        if (host != '127.0.0.1' or cert or key
+                or os.getenv('NAGORA_DEMO_ONLY') != '0'
+                or os.getenv('RENDER') == 'true' or os.getenv('RENDER_EXTERNAL_URL')
+                or os.getenv('NAGORA_ORIGIN') not in (None, '', expected_origin)):
+            raise ValueError('QA storage requires an isolated loopback server')
+        qa_storage.initialize()
+        connection_factory = qa_storage.connect
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
+    server.connection_factory=connection_factory
     # No provider/environment toggle: explicit injection is used only by simulated tests.
     server.recovery_transport=recovery_transport
     server.secure=bool(cert) or os.getenv('RENDER')=='true'

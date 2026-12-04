@@ -76,6 +76,48 @@ async def first_use(browser):
     await page.close()
     print('PASS mobile: one pending, partial collection, correction, expense, reload; deltas cash 2500, pending 8500, estimate 11000')
 
+async def movement_network_retry(browser):
+    page = await browser.new_page(viewport={"width":390,"height":844})
+    await page.goto(BASE)
+    await page.get_by_role("button", name="Entrar a la demo").click()
+    await page.locator(".home-overview button.primary").click()
+    await page.locator('[data-action="source:2"]').click()
+    form = page.locator("dialog form")
+    concept = "Ingreso ficticio tras interrupción"
+    await form.locator('[name="concept"]').fill(concept)
+    await form.locator('[name="amount"]').fill("12340")
+    button = form.get_by_role("button", name="Guardar ingreso")
+    async def records():
+        return await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+    initial = await records()
+    async def interrupt(route):
+        if route.request.method == "POST":
+            await route.abort("internetdisconnected")
+        else:
+            await route.continue_()
+    await page.route("**/api/movements", interrupt)
+    await button.click()
+    alert = form.get_by_role("alert")
+    await expect(alert).to_have_text(
+        "No pudimos confirmar si se guardó por un problema de conexión. "
+        "Tus datos siguen acá. Revisá tu conexión y volvé a intentar.")
+    await expect(alert).to_be_focused()
+    await expect(form.locator('[name="concept"]')).to_have_value(concept)
+    await expect(form.locator('[name="amount"]')).to_have_value("12340")
+    await expect(button).to_be_enabled()
+    assert await records() == initial
+    await page.unroute("**/api/movements", interrupt)
+    await button.click()
+    await expect(page.get_by_text(concept, exact=True).first).to_be_visible()
+    await page.reload()
+    await expect(page.locator(".home-overview")).to_be_visible()
+    final = await records()
+    matches = [row for row in final if row["concept"] == concept]
+    assert len(final) == len(initial) + 1 and len(matches) == 1 and matches[0]["amount"] == 1234000
+    await page.close()
+    print("PASS mobile: connection failure keeps inputs and focuses actionable notice; retry saves once")
+
+
 async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
@@ -264,6 +306,7 @@ async def main():
         print('PASS filtered income empty state and clear filters without changing month')
 
         await first_use(browser)
+        await movement_network_retry(browser)
         await browser.close()
 
 if __name__ == "__main__":

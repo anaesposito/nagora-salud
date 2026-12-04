@@ -1,5 +1,8 @@
 """Regression tests for security response headers and cross-origin write protection."""
 import os
+import io
+import socket
+from contextlib import redirect_stderr
 import tempfile
 import threading
 import unittest
@@ -50,6 +53,26 @@ class SecurityBoundaryTests(unittest.TestCase):
                 self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
                 self.assertEqual(headers.get("Cache-Control"), "no-store")
                 self.assertIn("frame-ancestors 'none'", headers.get("Content-Security-Policy", ""))
+
+    def test_malformed_http_does_not_log_or_reflect_request_tokens(self):
+        marker = "SYNTHETIC_PRIVATE_MARKER"
+        packets = [
+            f"GET /?secret={marker} INVALID\r\n\r\n",
+            f"{marker} / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ]
+        for packet in packets:
+            with self.subTest(packet=packet):
+                log = io.StringIO()
+                with redirect_stderr(log):
+                    with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) as sock:
+                        sock.sendall(packet.encode())
+                        sock.shutdown(socket.SHUT_WR)
+                        response = b""
+                        while chunk := sock.recv(4096):
+                            response += chunk
+                self.assertNotIn(marker, log.getvalue())
+                self.assertNotIn(marker.encode(), response)
+                self.assertTrue(response)
 
     def test_cross_origin_write_rejected(self):
         status, _ = self.request(

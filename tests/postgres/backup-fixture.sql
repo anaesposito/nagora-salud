@@ -1,0 +1,13 @@
+INSERT INTO account(id,email,name,secret) VALUES (1,'a@example.invalid','A','fake'),(2,'b@example.invalid','B','fake');
+INSERT INTO session VALUES('synthetic-token',1,9999999999);
+INSERT INTO recovery(owner,digest,expires) VALUES(1,'synthetic-recovery',9999999999);
+INSERT INTO email_recovery VALUES(1,repeat('a',64),10,9999999999);
+INSERT INTO payer(id,owner,name,kind,days,terms) VALUES(1,1,'Synthetic','insurance',30,'');
+INSERT INTO movement(id,owner,kind,source,concept,amount,day,payer) VALUES(1,1,'income','insurance','Ficticio',1100000,'2026-12-04',1),(2,2,'income','private','Other synthetic',1,'2026-12-04',NULL);
+INSERT INTO settlement(id,owner,movement,day,amount,reason) VALUES(1,1,1,'2026-12-04',250000,'cash');
+INSERT INTO audit(id,owner,action,details) VALUES(1,1,'synthetic','preserve exact audit');
+INSERT INTO request VALUES(1,'correct');
+INSERT INTO payment_revision(owner,movement,payment,version,key,note,amount,day) VALUES(1,1,1,1,'correct','synthetic correction',250001,'2026-12-04');
+SELECT setval(pg_get_serial_sequence('account','id'),2);
+SELECT setval(pg_get_serial_sequence('movement','id'),2);
+SELECT setval(pg_get_serial_sequence('settlement','id'),1);

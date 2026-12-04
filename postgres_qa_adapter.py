@@ -82,6 +82,10 @@ class Connection:
     def __init__(self, raw, integrity_error):
         self.raw = raw
         self.integrity_error = integrity_error
+    @property
+    def in_transaction(self):
+        # psycopg/libpq transaction status INTRANS = 2.
+        return self.raw.info.transaction_status == 2
     def execute(self, sql, params=()):
         statement, lock, identity = translate(sql)
         if re.match(r'^(INSERT|UPDATE|DELETE)\b', statement,re.I) and self.raw.info.transaction_status == 0:

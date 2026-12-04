@@ -29,6 +29,7 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             with Connection(raw,RuntimeError) as db:
                 db.execute('BEGIN IMMEDIATE')
+                self.assertTrue(db.in_transaction)
                 raise RuntimeError('synthetic')
         self.assertEqual(raw.execute.call_args_list[0].args[0],'BEGIN')
         self.assertIn('pg_advisory_xact_lock',raw.execute.call_args_list[1].args[0])

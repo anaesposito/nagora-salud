@@ -1,0 +1,84 @@
+name: Reader QA — isolated #12
+on:
+  push:
+    branches: [qa/issue-12-reader-ax]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chromium-ax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt playwright==1.58.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Keyboard and accessibility tree, synthetic data only
+        run: python tests/run_visual_local.py
+        env:
+          NAGORA_QA_DEMO_ONLY: '1'
+          NAGORA_QA_SCRIPT: tests/reader_ax_qa.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chromium-ax-evidence
+          path: artifacts/reader-qa/
+          if-no-files-found: warn
+  orca-attempt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt playwright==1.58.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install Orca and desktop accessibility stack in ephemeral CI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends orca xvfb xauth dbus-x11 at-spi2-core python3-pyatspi speech-dispatcher-espeak-ng
+      - name: Attempt real Orca interaction in virtual desktop
+        run: |
+          mkdir -p artifacts/reader-qa
+          dbus-run-session -- xvfb-run -a bash -c '
+            export NO_AT_BRIDGE=0
+            export GTK_MODULES=atk-bridge
+            gsettings set org.gnome.desktop.interface toolkit-accessibility true || true
+            orca --version | tee artifacts/reader-qa/orca-version.txt
+            orca --debug-file=artifacts/reader-qa/orca-debug.log --replace >artifacts/reader-qa/orca-process.log 2>&1 &
+            reader=$!
+            trap "kill $reader 2>/dev/null || true" EXIT
+            sleep 5
+            kill -0 "$reader" || { cat artifacts/reader-qa/orca-process.log; exit 1; }
+            NAGORA_READER_HEADFUL=1 NAGORA_QA_DEMO_ONLY=1 NAGORA_QA_SCRIPT=tests/reader_ax_qa.py python tests/run_visual_local.py
+          '
+      - name: Check real reader speech log (not manual auditory validation)
+        if: always()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('artifacts/reader-qa/orca-debug.log')
+          if not p.exists():
+              raise SystemExit('No Orca debug log; actual reader not verified')
+          lines=p.read_text(errors='replace').splitlines()
+          speech=[x for x in lines if re.search(r'SPEECH OUTPUT|speaking',x,re.I)]
+          Path('artifacts/reader-qa/orca-speech-only.txt').write_text('\n'.join(speech))
+          targets=('Concepto o prestación','Monto en pesos','Por cobrar')
+          seen={t:any(t.casefold() in x.casefold() for x in speech) for t in targets}
+          print('Orca speech-log evidence:', seen)
+          if not all(seen.values()):
+              raise SystemExit('Named controls not all verified in actual Orca speech log')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orca-reader-evidence
+          path: artifacts/reader-qa/
+          if-no-files-found: warn

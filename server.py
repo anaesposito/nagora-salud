@@ -98,7 +98,7 @@ class App(BaseHTTPRequestHandler):
         try:
             if not write and path=='/api/config':
                 self.respond(200,{'demoOnly':self.server.demo_only,
-                                  'emailRecovery':not self.server.demo_only and self.server.recovery_transport is not None})
+                                  'emailRecovery':not self.server.demo_only and (self.server.recovery_transport is not None or self.server.recovery_dispatch is not None)})
                 return
             if not write and path in ASSETS:
                 filename,mime = ASSETS[path]
@@ -167,11 +167,20 @@ class App(BaseHTTPRequestHandler):
         if write and self.server.demo_only and path in ('/api/register','/api/login','/api/reset'):
             raise LookupError('Esta versión está habilitada para probar con datos de ejemplo.')
         if write and path in ('/api/recovery/email/request', '/api/recovery/email/reset'):
-            if self.server.demo_only or self.server.recovery_transport is None:
+            dispatch=self.server.recovery_dispatch
+            if self.server.demo_only or (dispatch is None and self.server.recovery_transport is None):
                 raise LookupError('La recuperación por correo todavía no está disponible.')
             if path.endswith('/request'):
+                if dispatch is not None:
+                    return dispatch.enqueue(db,data.get('email')),None
                 return request_code(db,data.get('email'),self.server.recovery_transport),None
             result=redeem_code(db,data.get('email'),data.get('code'),data.get('password'),encode_password)
+            if self.server.qa_recovery_cancel is not None:
+                # redeem_code already validated and normalized email; successful
+                # reset and queue cancellation share this same transaction.
+                owner=db.execute('SELECT id FROM account WHERE email=? AND demo=0',
+                                 (data['email'].strip().lower(),)).fetchone()[0]
+                self.server.qa_recovery_cancel(db,owner)
             return result,self.cookie('',0)
         if write and path=='/api/reset':
             email=label(data.get('email'),254).lower()
@@ -185,6 +194,8 @@ class App(BaseHTTPRequestHandler):
             db.execute('DELETE FROM session WHERE owner=?',(recovery['id'],))
             db.execute('DELETE FROM recovery WHERE owner=?',(recovery['id'],))
             db.execute('DELETE FROM email_recovery WHERE owner=?',(recovery['id'],))
+            if self.server.qa_recovery_cancel is not None:
+                self.server.qa_recovery_cancel(db,recovery['id'])
             return {'ok':True},self.cookie('',0)
         if write and path in ('/api/register','/api/login','/api/demo'):
             if path=='/api/demo':
@@ -335,8 +346,11 @@ class App(BaseHTTPRequestHandler):
             raise LookupError('Página inexistente.')
         return {'ok':True},None
 
-def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None,qa_storage=None):
+def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None,qa_storage=None,qa_recovery_dispatch=None):
     argentina_timezone()
+    qa_recovery_cancel=None
+    if qa_recovery_dispatch is not None and (qa_storage is None or recovery_transport is not None):
+        raise ValueError('Dispatch requires exclusive PostgreSQL QA storage')
     if qa_storage is None:
         initialize(database)
         connection_factory = connect
@@ -348,13 +362,24 @@ def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_
                 or os.getenv('RENDER') == 'true' or os.getenv('RENDER_EXTERNAL_URL')
                 or os.getenv('NAGORA_ORIGIN') not in (None, '', expected_origin)):
             raise ValueError('QA storage requires an isolated loopback server')
-        qa_storage.initialize()
+        if recovery_transport is not None:
+            raise ValueError('PostgreSQL QA requires transaction-separated recovery dispatch')
+        from qa.postgres_recovery_http import PostgresRecoveryDispatch,cancel_pending_if_present
+        qa_recovery_cancel=cancel_pending_if_present
+        if qa_recovery_dispatch is not None:
+            if type(qa_recovery_dispatch) is not PostgresRecoveryDispatch or qa_recovery_dispatch.storage is not qa_storage:
+                raise ValueError('Dispatch requires its explicit isolated QA storage')
+            qa_recovery_dispatch.initialize()
+        else:
+            qa_storage.initialize()
         connection_factory = qa_storage.connect
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
     server.connection_factory=connection_factory
     # No provider/environment toggle: explicit injection is used only by simulated tests.
     server.recovery_transport=recovery_transport
+    server.recovery_dispatch=qa_recovery_dispatch
+    server.qa_recovery_cancel=qa_recovery_cancel
     server.secure=bool(cert) or os.getenv('RENDER')=='true'
     if cert:
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

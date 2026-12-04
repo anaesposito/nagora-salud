@@ -76,3 +76,63 @@ class PayerAgreementTests(unittest.TestCase):
         self.db=connect(self.path)
         self.assertEqual(list_agreements(self.db,1,1),[record])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM audit WHERE action='payer_agreement_create'").fetchone()[0],1)
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+import threading
+from unittest.mock import patch
+from server import make_server
+from test_app import Client
+
+class AgreementHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.path=Path(self.tmp.name)/'http.sqlite'
+        with patch.dict(os.environ,{'NAGORA_DEMO_ONLY':'0','NAGORA_ORIGIN':'','RENDER':'false','RENDER_EXTERNAL_URL':''}):
+            self.server=make_server(self.path,port=0)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
+        self.thread.start()
+        self.client=Client(self.server)
+        self.other=Client(self.server)
+        for i,client in enumerate((self.client,self.other)):
+            client.call('/api/register',dict(email=f'ficticia{i}@example.test',password='prueba segura 123',name='Usuario ficticio'))
+            client.call('/api/payers',dict(kind='Prepaga',name='Pagador ficticio',days='25'))
+        self.payer=self.client.call('/api/state')['payers'][0]['id']
+        self.other_payer=self.other.call('/api/state')['payers'][0]['id']
+        self.route=f'/api/payers/{self.payer}/agreements'
+        self.payload=dict(valid_from='2026-12-01',valid_until='2026-12-31',days='35',discount_percent='2,25',discount_fixed='12,34')
+    def tearDown(self):
+        self.server.shutdown();self.server.server_close();self.thread.join();self.tmp.cleanup()
+    def test_http_create_edit_and_ledger(self):
+        day=today().isoformat()
+        self.client.call('/api/movements',dict(kind='income',source='Prepaga',payer=self.payer,concept='Prestación ficticia',amount='100,01',day=day))
+        initial=self.client.call('/api/state')
+        result=self.client.call(self.route,self.payload)
+        state=self.client.call('/api/state')
+        a=state['payers'][0]['agreements'][0]
+        self.assertEqual((a['discount_basis_points'],a['discount_fixed_cents'],a['days']),(225,1234,35))
+        self.assertEqual((state['records'],state['totals']),(initial['records'],initial['totals']))
+        self.client.call(self.route+'/'+str(result['id'])+'/edit',{**self.payload,'days':'40'})
+        state=self.client.call('/api/state')
+        self.assertEqual(state['payers'][0]['agreements'][0]['days'],40)
+        self.assertEqual((state['records'],state['totals']),(initial['records'],initial['totals']))
+    def test_http_idempotent_parallel_and_collision(self):
+        data={**self.payload,'key':'same-key'}
+        def write(_):
+            c=Client(self.server);c.cookie=self.client.cookie
+            return c.call(self.route,data)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(write,range(4)))
+        self.assertTrue(all(result==results[0] for result in results))
+        self.assertEqual(len(self.client.call('/api/state')['payers'][0]['agreements']),1)
+        self.client.call(self.route,{**data,'days':'60'},409)
+        self.client.call('/api/profile',dict(key='same-key',name='No debe guardar'),409)
+        self.client.call(self.route,{**self.payload,'key':'other-key'},400)
+    def test_http_account_csrf_and_validation(self):
+        result=self.client.call(self.route,self.payload)
+        self.other.call(self.route,self.payload,404)
+        self.other.call(f'/api/payers/{self.other_payer}/agreements/{result["id"]}/edit',self.payload,404)
+        self.assertEqual(self.other.call('/api/state')['payers'][0]['agreements'],[])
+        Client(self.server).call(self.route,self.payload,401)
+        self.client.call(self.route,self.payload,403,origin='https://example.test')
+        self.client.call('/api/payers',dict(kind='Prepaga',name='Sin plazo'),400)

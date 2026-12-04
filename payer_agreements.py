@@ -1,8 +1,10 @@
 """Administrative settings only. Do not apply these values to the ledger automatically."""
 import re
+import hashlib
+import json
 import sqlite3
 
-from domain import audit, day, money
+from domain import audit, day, money, label, PaymentConflict
 
 
 def _number(value, maximum, name):
@@ -73,3 +75,22 @@ def save_agreement(db, owner, payer, data, ident=None):
     after = dict(db.execute('SELECT * FROM payer_agreement WHERE owner=? AND payer=? AND id=?',(owner,payer,ident)).fetchone())
     audit(db,owner,'payer_agreement_edit' if before else 'payer_agreement_create',dict(before=dict(before) if before else None,after=after))
     return after
+
+
+def write_agreement(db, owner, payer, data, ident=None):
+    """HTTP entry point. Same key/payload replays safely; a key cannot be repurposed."""
+    _payer(db,owner,payer)
+    key = label(data.get('key'),80)
+    payload = {field:data.get(field) for field in ('valid_from','valid_until','days','discount_percent','discount_fixed')}
+    fingerprint = hashlib.sha256(json.dumps([payer,ident,payload],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    replay = db.execute('SELECT agreement,fingerprint FROM payer_agreement_request WHERE owner=? AND key=?',(owner,key)).fetchone()
+    if replay:
+        if replay['fingerprint'] != fingerprint:
+            raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
+        return dict(ok=True,id=replay['agreement'])
+    if db.execute('SELECT 1 FROM request WHERE owner=? AND key=?',(owner,key)).fetchone():
+        raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
+    agreement = save_agreement(db,owner,payer,data,ident)
+    db.execute('INSERT INTO request VALUES(?,?)',(owner,key))
+    db.execute('INSERT INTO payer_agreement_request VALUES(?,?,?,?)',(owner,key,agreement['id'],fingerprint))
+    return dict(ok=True,id=agreement['id'])

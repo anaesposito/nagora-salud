@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from domain import *
 from liquidations import save_liquidation, list_liquidations
+from payer_agreements import list_agreements, write_agreement
 
 ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/liquidations.js':('liquidations.js','text/javascript'),'/style.css':('style.css','text/css')}
 AUTH_WINDOW = 900
@@ -197,9 +198,12 @@ class App(BaseHTTPRequestHandler):
             return dict(profile=dict(name=account['name'],demo=bool(account['demo'])),records=records,totals=totals,
                         projection=closing_projection(records,totals,month,cutoff),
                         liquidations=list_liquidations(db,owner),
-                        payers=[dict(r) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
+                        payers=[dict(r,agreements=list_agreements(db,owner,r['id'])) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
                         reminders=[dict(r) for r in db.execute('SELECT * FROM reminder WHERE owner=? AND done=0 ORDER BY day',(owner,))],
                         today=cutoff,month=month),None
+        agreement_route = re.fullmatch(r'/api/payers/([0-9]{1,15})/agreements(?:/([0-9]{1,15})/edit)?',path)
+        if agreement_route and write:
+            return write_agreement(db,owner,int(agreement_route[1]),data,int(agreement_route[2]) if agreement_route[2] else None),None
         if not write:
             raise LookupError('Página inexistente.')
         if path=='/api/recovery':
@@ -220,6 +224,8 @@ class App(BaseHTTPRequestHandler):
         key = label(data.get('key'),80)
         if db.execute('SELECT 1 FROM liquidation_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
             raise PaymentConflict('Esta solicitud ya se usó para una liquidación.')
+        if db.execute('SELECT 1 FROM payer_agreement_request WHERE owner=? AND key=?',(owner,key)).fetchone():
+            raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
         if db.execute('SELECT 1 FROM payment_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
             raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
         if db.execute('SELECT 1 FROM request WHERE owner=? AND key=?',(owner,key)).fetchone():
@@ -252,7 +258,10 @@ class App(BaseHTTPRequestHandler):
         elif path=='/api/payers':
             kind=choice(data.get('kind'),SOURCES[:2])
             name=label(data.get('name'))
-            days=int(data.get('days','30'))
+            raw_days=data.get('days')
+            if isinstance(raw_days,bool) or not re.fullmatch(r'[0-9]{1,3}',str(raw_days)):
+                raise ValueError('Ingresá un plazo entre 0 y 730 días.')
+            days=int(raw_days)
             if not 0<=days<=730:
                 raise ValueError('Ingresá un plazo entre 0 y 730 días.')
             terms=label(data.get('terms'),500) if data.get('terms') else ''

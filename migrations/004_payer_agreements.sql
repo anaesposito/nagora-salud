@@ -17,4 +17,9 @@ CREATE TRIGGER IF NOT EXISTS payer_agreement_overlap_update BEFORE UPDATE ON pay
 WHEN EXISTS(SELECT 1 FROM payer_agreement a WHERE a.id<>OLD.id AND a.owner=NEW.owner AND a.payer=NEW.payer
  AND a.valid_from<=COALESCE(NEW.valid_until,'9999-12-31') AND NEW.valid_from<=COALESCE(a.valid_until,'9999-12-31'))
 BEGIN SELECT RAISE(ABORT,'Payer agreement period overlap'); END;
+CREATE TABLE IF NOT EXISTS payer_agreement_request(
+ owner INTEGER NOT NULL, key TEXT NOT NULL, agreement INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+ PRIMARY KEY(owner,key), FOREIGN KEY(owner,key) REFERENCES request(owner,key),
+ FOREIGN KEY(owner,agreement) REFERENCES payer_agreement(owner,id)
+);
 COMMIT;

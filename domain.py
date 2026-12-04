@@ -288,7 +288,7 @@ def seed(db, owner):
         ('expense','Impuestos','Próximo vencimiento',110000,0),
     ]
     for kind,source,concept,amount,cash in examples:
-        due = (today().fromordinal(today().toordinal()+5)).isoformat() if not cash else None
+        due = (today().fromordinal(today().toordinal()+5)).isoformat() if cash < amount else None
         ident=save_movement(db,owner,dict(kind=kind,source=source,concept=concept,amount=str(amount),day=now,due=due,payer=entities.get(source)))
         if cash:
             settle(db,owner,get_movement(db,owner,ident),cash*100,now,'Pago')

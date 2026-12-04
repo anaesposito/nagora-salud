@@ -223,9 +223,17 @@ function renderPage() {
       const items=records.filter(r=>r.payer===p.id&&!r.void);
       const payments=items.flatMap(r=>r.settlements.filter(s=>s.reason==='Pago').map(s=>Math.max(0,(Date.parse(s.day)-Date.parse(r.day))/86400000)));
       const avg=payments.length?Math.round(payments.reduce((a,b)=>a+b,0)/payments.length)+' días promedio desde la prestación':'Sin cobros registrados';
-      return `<article class="entry"><h3>${esc(p.name)}</h3><p>${esc(p.kind)} · Plazo esperado: ${p.days} días</p>
+      const agreements=p.agreements||[];
+      const active=agreements.find(a=>a.valid_from<=state.today&&(!a.valid_until||a.valid_until>=state.today));
+      return `<article class="entry"><h3>${esc(p.name)}</h3><p>${esc(p.kind)} · ${active?'Plazo acordado: '+active.days+' días':'Sin convenio vigente'}</p>
         <p>Me deben ${pesos(sum(items,'balance'))} · Cobré ${pesos(sum(items,'cash'))}</p>
-        <p>${avg} · ${items.filter(r=>r.balance).length} movimientos pendientes</p><p>${esc(p.terms)}</p></article>`;
+        <details><summary>Ver convenios y plazos</summary>
+        <p>${avg} · ${items.filter(r=>r.balance).length} movimientos pendientes</p>
+        ${agreements.length?agreements.map(a=>agreementSummary(p,a)).join(''):'<p>No hay convenios con fechas registrados.</p>'}
+        <p class="muted">Plazo informado al registrar la entidad, sin vigencia: ${p.days} días.</p>
+        ${p.terms?'<p>'+esc(p.terms)+'</p>':''}
+        <p>Los descuentos acordados son una referencia. Registrá los reales al cargar cada liquidación.</p>
+        ${button('agreement:'+p.id,'Agregar convenio')}</details></article>`;
     }).join('')||'Agregá una entidad para poder registrar sus liquidaciones.'}</section>`;
   if(page==='Resultado') return heading('Resultado de mi actividad','Dos formas de mirar el mes.') +
     `<div class="toolbar">${period()}</div><div class="cards">${card('Me queda según registros',totals.net,'mint')}${card('Resultado de mi actividad',totals.activity)}</div>
@@ -396,6 +404,36 @@ function registerIncome(source='',draft={}) {
   dialog.querySelector('.choices [aria-pressed="true"], .choices button')?.focus();
   if(source) dialog.querySelector('.choices [aria-pressed="true"]')?.focus();
 }
+function agreementSummary(payer, agreement) {
+  const a=agreement;
+  const status=a.valid_from>state.today?'Próximo':a.valid_until&&a.valid_until<state.today?'Finalizado':'Vigente';
+  const discounts=[];
+  if(a.discount_basis_points!==null) discounts.push(amountInput(a.discount_basis_points)+' %');
+  if(a.discount_fixed_cents!==null) discounts.push(pesos(a.discount_fixed_cents));
+  return `<section class="entry"><h4>${status} · Desde ${dateText(a.valid_from)} ${a.valid_until?'hasta '+dateText(a.valid_until):'(sin fecha de fin)'}</h4>
+    <p>Plazo esperado: ${a.days} días</p>
+    <p>Descuentos acordados: ${discounts.join(' y ')||'No informados'}</p>
+    ${button('agreement:'+payer.id+':'+a.id,'Editar convenio')}</section>`;
+}
+function agreementForm(payer, agreement) {
+  if(!payer) throw new Error('No encontramos esa entidad.');
+  const a=agreement||{};
+  formDialog(agreement?'Editar convenio':'Agregar convenio','payers/'+payer.id+'/agreements'+(agreement?'/'+a.id+'/edit':''),
+    `<p>${esc(payer.name)}</p>
+    ${field('Vigente desde','valid_from',a.valid_from||'','date')}
+    ${field('Vigente hasta (opcional)','valid_until',a.valid_until||'','date',false)}
+    ${field('Plazo esperado en días','days',a.days??'','number')}
+    <details ${agreement?'open':''}><summary>Descuentos acordados (opcional)</summary>
+    ${field('Porcentaje (%)','discount_percent',a.discount_basis_points==null?'':amountInput(a.discount_basis_points),'text',false)}
+    ${field('Monto fijo en pesos','discount_fixed',a.discount_fixed_cents==null?'':amountInput(a.discount_fixed_cents),'text',false)}
+    <p>Si no conocés el descuento, dejá los campos vacíos. Esto no modifica ningún cobro o gasto; registrá el importe real al cargar la liquidación.</p></details>`,
+    'Guardar convenio');
+  const form=dialog.querySelector('form');
+  form.elements.days.min='0';
+  form.elements.days.max='730';
+  form.elements.discount_percent.inputMode=form.elements.discount_fixed.inputMode='decimal';
+  form.dataset.agreement='1';
+}
 function paymentForm(record, payment, reverse) {
   if (!payment || record.void) throw new Error('Volvé a abrir el detalle del cobro.');
   const route = `movements/${record.id}/payments/${payment.id}/${reverse?'reverse':'correct'}`;
@@ -477,8 +515,14 @@ async function action(name) {
     case 'void': formDialog('Anular movimiento','movements/'+arg+'/void',`<p>Se quitará de los totales junto con sus pagos. Podés consultar el movimiento anulado después.</p>${field('Motivo','note')}`,'Confirmar anulación'); break;
     case 'remind': formDialog('Crear recordatorio','movements/'+arg+'/remind',field('¿Cuándo?','day',state.today,'date')+field('¿Qué querés recordar?','note',r.concept)); break;
     case 'done': await api('reminders/'+arg,{key:crypto.randomUUID()}); await refresh(); notify('Recordatorio completado.'); break;
+    case 'agreement': {
+      const payer=state.payers.find(item=>String(item.id)===arg);
+      const agreement=paymentId&&payer?.agreements.find(item=>String(item.id)===paymentId);
+      if(paymentId&&!agreement) throw new Error('No encontramos ese convenio.');
+      agreementForm(payer,agreement); break;
+    }
     case 'payer': formDialog('Agregar entidad','payers',select('Tipo','kind',sources.slice(0,2))+field('Nombre','name')+
-      field('Plazo esperado en días','days','30','number')+field('Prestaciones, honorarios y descuentos acordados','terms','','text',false)); break;
+      field('Plazo esperado en días','days','','number')+field('Prestaciones, honorarios y descuentos acordados','terms','','text',false)); break;
   }
 }
 document.addEventListener('click',async event=>{
@@ -524,8 +568,8 @@ document.addEventListener('submit',async event=>{
   const data=Object.fromEntries(new FormData(form));
   for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
   const paymentMovement = form.dataset.paymentMovement;
-  if (paymentMovement) {
-    data.version = Number(form.dataset.paymentVersion);
+  if (paymentMovement || form.dataset.agreement) {
+    if(paymentMovement) data.version = Number(form.dataset.paymentVersion);
     const payload = JSON.stringify(data);
     if (form.dataset.payload !== payload) {
       form.dataset.payload = payload;

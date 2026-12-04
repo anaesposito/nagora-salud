@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, feat/issue-9-payment-corrections]
+    branches: [main, feat/issue-9-payment-corrections, integration/piloto-profesional-diciembre-2026]
   workflow_dispatch:
 
 permissions:

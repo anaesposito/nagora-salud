@@ -76,6 +76,49 @@ async def first_use(browser):
     await page.close()
     print('PASS mobile: one pending, partial collection, correction, expense, reload; deltas cash 2500, pending 8500, estimate 11000')
 
+async def confirmed_income_after_refresh_failure(browser):
+    page = await browser.new_page(viewport={'width': 390, 'height': 844})
+    await page.goto(BASE)
+    await page.get_by_role('button', name='Entrar a la demo').click()
+    await page.locator('.home-overview button.primary').click()
+    await page.locator('dialog [data-action="source:2"]').click()
+    form = page.locator('dialog form')
+    concept = 'QA ingreso confirmado con listado pendiente'
+    await form.locator('[name="concept"]').fill(concept)
+    await form.locator('[name="amount"]').fill('12340')
+    posts = []
+    page.on('response', lambda response: posts.append(response.status)
+            if response.url.endswith('/api/movements') and response.request.method == 'POST' else None)
+    state_requests = []
+
+    async def refresh_response(route):
+        state_requests.append(route.request.method)
+        if len(state_requests) <= 2:
+            await route.abort('internetdisconnected')
+        else:
+            await route.continue_()
+
+    await page.route('**/api/state*', refresh_response)
+    await form.get_by_role('button', name='Guardar ingreso').click()
+    saved = page.get_by_role('status').filter(has_text='El ingreso se guardó.')
+    retry = page.get_by_role('button', name='Actualizar listado')
+    await expect(saved).to_be_visible()
+    await expect(retry).to_be_focused()
+    await page.keyboard.press('Enter')
+    await expect(page.get_by_role('status').filter(has_text='El listado sigue sin actualizarse.')).to_be_visible()
+    await expect(retry).to_be_enabled()
+    await expect(retry).to_be_focused()
+    await expect(saved).to_be_visible()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.income-list').get_by_text(concept, exact=True)).to_have_count(1)
+    await expect(saved).to_have_count(0)
+    assert posts == [200] and state_requests == ['GET', 'GET', 'GET'], (posts, state_requests)
+    await page.unroute('**/api/state*', refresh_response)
+    rows = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
+    assert [r['amount'] for r in rows if r['concept'] == concept] == [1234000]
+    await page.close()
+
+
 async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
@@ -263,6 +306,7 @@ async def main():
         await expect(clear_filters).to_have_count(0)
         print('PASS filtered income empty state and clear filters without changing month')
 
+        await confirmed_income_after_refresh_failure(browser)
         await first_use(browser)
         await browser.close()
 

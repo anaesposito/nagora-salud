@@ -106,13 +106,19 @@ class App(BaseHTTPRequestHandler):
                 return
             data = {}
             if write:
-                length = int(self.headers.get('Content-Length','0'))
+                lengths = self.headers.get_all('Content-Length', [])
+                if (len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,5}', lengths[0])
+                        or self.headers.get_all('Transfer-Encoding')):
+                    raise ValueError('La solicitud tiene un formato o tamaño inválido.')
+                length = int(lengths[0])
                 if self.headers.get_content_type()!='application/json' or not 0 < length <= 16384:
                     raise ValueError('La solicitud tiene un formato o tamaño inválido.')
                 # Consume only the bounded body before closing a rejected request:
                 # unread bytes can reset the socket and hide the 403 on Windows.
                 self.connection.settimeout(5)
                 raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError('La solicitud está incompleta. Probá de nuevo.')
                 if self.headers.get('Origin') != self.server.origin:
                     self.respond(403,{'error':'La solicitud debe salir de Nagora Salud.'})
                     return

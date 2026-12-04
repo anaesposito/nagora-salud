@@ -5,7 +5,7 @@ const notice = document.querySelector('#notice');
 const sources = ['Obra social','Prepaga','Particular','Otro'];
 const categories = ['Alquiler','Servicios','Insumos','Matrícula profesional','Equipamiento','Impuestos','Software','Otros'];
 const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil'];
-let demoOnly=false;
+let demoOnly=false, emailRecovery=false;
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const pesos = cents => {
@@ -261,6 +261,22 @@ function openDialog(title,html,wide=false) {
 function formDialog(title,endpoint,html,submit='Guardar') {
   openDialog(title,`<form data-endpoint="${endpoint}">${html}<p class="error" role="alert"></p><button class="primary">${submit}</button></form>`);
 }
+function requestEmailRecovery(email='') {
+  openDialog('Recuperar contraseña',`<p>Ingresá tu correo para solicitar un código de recuperación.</p>
+    <form data-endpoint="recovery/email/request">${field('Correo electrónico','email',email,'email')}
+      <p class="error" role="alert"></p><button class="primary">Enviar código de recuperación</button></form>
+    <div class="toolbar">${button('reset-offline','Ya tengo un código guardado')}</div>`);
+}
+function redeemEmailRecovery(email,message) {
+  openDialog('Elegí una nueva contraseña',`<p role="status">${esc(message)}</p>
+    <p>Revisá tu correo. El código vence en 15 minutos.</p>
+    <form data-endpoint="recovery/email/reset"><input type="hidden" name="email" value="${esc(email)}">
+      <label>Código de recuperación<input name="code" autocomplete="one-time-code" maxlength="64" required></label>
+      <label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      <small>Usá al menos 12 caracteres.</small><p class="error" role="alert"></p>
+      <button class="primary">Cambiar contraseña</button></form>
+    <div class="toolbar">${button('reset-email-again','Solicitar otro código o cambiar el correo')}</div>`);
+}
 const SpeechInput = window.SpeechRecognition || window.webkitSpeechRecognition;
 let stopDictation;
 dialog.addEventListener('close', () => {
@@ -432,9 +448,15 @@ async function action(name) {
     case 'liquidation-back': liquidationBack(Number(arg)); break;
     case 'login': case 'register': auth(command==='register'); break;
     case 'reset':
-      formDialog('Recuperar contraseña','reset',field('Correo electrónico','email','','email')+
-        field('Código de recuperación','code')+field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
+      if (emailRecovery) { requestEmailRecovery(); break; }
+      // fall through for the previously generated offline code
+    case 'reset-offline':
+      formDialog('Recuperar contraseña','reset',(!emailRecovery?'<p>El envío por correo todavía no está disponible. Si guardaste un código desde Perfil, usalo acá.</p>':'<p>Ingresá el código que guardaste desde Perfil.</p>')+
+        field('Correo electrónico','email','','email')+field('Código de recuperación','code')+
+        field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
       break;
+    case 'reset-email-again':
+      requestEmailRecovery(dialog.querySelector('[name="email"]').value); break;
     case 'recovery':
       formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Dura 30 días y podés usarlo una sola vez. Al generar uno nuevo, el anterior deja de funcionar.</p>'+
         field('Contraseña actual','password','','password'),'Generar código');
@@ -543,7 +565,11 @@ document.addEventListener('submit',async event=>{
       codeField.select();
       return;
     }
-    if(form.dataset.endpoint==='reset') {
+    if(form.dataset.endpoint==='recovery/email/request') {
+      redeemEmailRecovery(data.email,result.message);
+      return;
+    }
+    if(form.dataset.endpoint==='reset'||form.dataset.endpoint==='recovery/email/reset') {
       dialog.close();
       state=null;
       auth();
@@ -587,4 +613,4 @@ document.addEventListener('submit',async event=>{
   }
   finally { submit.disabled=false; }
 });
-api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
+api('config').then(config=>{ demoOnly=config.demoOnly; emailRecovery=config.emailRecovery===true; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));

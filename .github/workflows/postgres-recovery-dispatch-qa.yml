@@ -1,7 +1,7 @@
 name: PostgreSQL recovery dispatch QA (memory only)
 on:
   push:
-    branches: [experiment/postgres-recovery-dispatch-qa-20261204, qa/postgres-consolidated-20261204]
+    branches: [experiment/postgres-recovery-dispatch-qa-20261204, qa/postgres-consolidated-20261204, qa/postgres-operational-controls-20261204]
 permissions:
   contents: read
 jobs:

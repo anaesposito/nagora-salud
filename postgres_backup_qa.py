@@ -24,6 +24,28 @@ TABLES = ('account','session','payer','movement','settlement','reminder','audit'
           'liquidation_allocation','liquidation_entry','payer_agreement','payer_agreement_request',
           'administrative_contact','administrative_contact_movement','email_recovery',MARKER)
 REVOKE = ('session','recovery','email_recovery')
+QUEUE = 'qa_recovery_dispatch'
+QUEUE_SCHEMA = 'nagora_dispatch_qa'
+QUEUE_COLUMNS = frozenset(('owner','job','key_id','digest','requested','expires','due',
+                           'attempts','lease_token','lease_until'))
+
+
+def dispatch_queue(role):
+    # Only the known test table is optional. Reject duplicate queue placements
+    # and an unknown table in the dedicated dispatch namespace.
+    rows = sql(role, "SELECT schemaname||'.'||tablename FROM pg_tables "
+                     "WHERE schemaname='nagora_dispatch_qa' OR "
+                     "(schemaname='public' AND tablename='qa_recovery_dispatch');").splitlines()
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0] not in ('public.'+QUEUE, QUEUE_SCHEMA+'.'+QUEUE):
+        raise ValueError('unexpected QA dispatch schema')
+    location, name = rows[0].split('.')
+    columns = set(sql(role, "SELECT column_name FROM information_schema.columns "
+                     f"WHERE table_schema='{location}' AND table_name='{name}';").splitlines())
+    if columns != QUEUE_COLUMNS:
+        raise ValueError('unexpected QA dispatch columns')
+    return rows[0]
 
 
 def runner_container(role):
@@ -48,25 +70,30 @@ def sql(role, query, db='nagora_qa'):
 
 def verify_schema(role):
     names = set(sql(role,"SELECT tablename FROM pg_tables WHERE schemaname='public';").splitlines())
-    if names != set(TABLES):
+    queue = dispatch_queue(role)
+    expected = set(TABLES) | ({QUEUE} if queue == 'public.'+QUEUE else set())
+    if names != expected:
         raise ValueError('unexpected restored schema')
     digest = hashlib.sha256(SCHEMA.read_text(encoding='utf-8').encode()).hexdigest()
     if sql(role, f"SELECT version,digest FROM {MARKER};") != f'1|{digest}':
         raise ValueError('schema version or digest mismatch')
-    if sql(role,"SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND NOT convalidated;") != '0':
+    if sql(role,"SELECT count(*) FROM pg_constraint WHERE connamespace IN (SELECT oid FROM pg_namespace WHERE nspname IN ('public','nagora_dispatch_qa')) AND NOT convalidated;") != '0':
         raise ValueError('unvalidated constraints')
     if sql(role,"SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled='D';") != '0':
         raise ValueError('disabled triggers')
     if sql(role,"SELECT count(*) FROM pg_views WHERE schemaname='public' AND viewname='effective_settlement';") != '1':
         raise ValueError('missing financial view')
     # Exercise all table reads and the live effective view, independently of archive metadata.
-    for name in (*TABLES,'effective_settlement'):
+    for name in (*TABLES,'effective_settlement', *((queue,) if queue else ())):
         sql(role,f'SELECT count(*) FROM {name};')
 
 
 def fingerprint(role, *, include_credentials):
     # Canonical per-table row data, not count-only. Never print the digest or raw rows.
     names = (*TABLES,'effective_settlement') if include_credentials else tuple(n for n in TABLES if n not in REVOKE)+('effective_settlement',)
+    queue = dispatch_queue(role)
+    if include_credentials and queue:
+        names += (queue,)
     query = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n' + '\n'.join(
         f"SELECT md5(COALESCE(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text),'')) FROM {n} t;"
         for n in names
@@ -130,15 +157,23 @@ def backup(directory, now=None):
         staging.unlink(missing_ok=True)
 
 
+def revoke_credentials(role):
+    # The restore container is offline, no worker connected. All four deletes
+    # commit together, or none; never release an unsanitized destination.
+    queue = dispatch_queue(role)
+    tables = REVOKE + ((queue,) if queue else ())
+    sql(role,'BEGIN; '+''.join(f'DELETE FROM {n}; ' for n in tables)+'COMMIT;')
+    if any(sql(role,f'SELECT count(*) FROM {n};') != '0' for n in tables):
+        raise ValueError('credential or dispatch revocation failed')
+
+
 def restore(path):
     path = Path(path)
     safe_directory(path.parent)
     validate_file(path)
     load_new_archive('restore',path)
     before = fingerprint('restore',include_credentials=False)
-    sql('restore','BEGIN; DELETE FROM session; DELETE FROM recovery; DELETE FROM email_recovery; COMMIT;')
-    if any(sql('restore',f'SELECT count(*) FROM {n};') != '0' for n in REVOKE):
-        raise ValueError('credential revocation failed')
+    revoke_credentials('restore')
     if before != fingerprint('restore',include_credentials=False):
         raise ValueError('non-credential data changed')
     verify_schema('restore')
@@ -189,3 +224,4 @@ def main():
 
 if __name__=='__main__':
     raise SystemExit(main())
+

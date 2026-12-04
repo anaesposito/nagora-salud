@@ -115,14 +115,33 @@ async def main():
         print("PASS expense amount edited and persisted")
 
         # Verify the browser workflow for a partial collection (PR #32).
-        await page.locator('[data-action="page:Inicio"]').first.click()
-        await page.locator('main [data-action="income"]').click()
-        await page.locator('dialog [data-action="source:2"]').click()
-        unpaid_form = page.locator('dialog form[data-endpoint="movements"]')
-        await unpaid_form.locator('[name="concept"]').fill('QA cobro parcial')
-        await unpaid_form.locator('[name="amount"]').fill('10000')
-        await unpaid_form.locator('[name="paid"][value="off"]').check()
-        await unpaid_form.get_by_role('button', name='Guardar ingreso', exact=True).click()
+        await page.set_viewport_size({"width": 640, "height": 450})
+        await page.locator('[data-action="page:Inicio"]').first.press('Enter')
+
+        async def tab_to(selector):
+            for _ in range(40):
+                if await page.locator(selector).evaluate('el => el === document.activeElement'):
+                    return
+                await page.keyboard.press('Tab')
+            raise AssertionError(f'Keyboard did not reach {selector}')
+
+        await tab_to('main [data-action="income"]')
+        await page.keyboard.press('Enter')
+        await tab_to('dialog [data-action="source:2"]')
+        await page.keyboard.press('Enter')
+        await tab_to('dialog [name="concept"]')
+        await page.keyboard.type('QA cobro parcial')
+        await tab_to('dialog [name="amount"]')
+        await page.keyboard.type('10000')
+        await tab_to('dialog [name="paid"][value="on"]')
+        await page.keyboard.press('ArrowRight')
+        await expect(page.locator('dialog [name="paid"][value="off"]')).to_be_checked()
+        await tab_to('dialog form button.primary')
+        await page.keyboard.press('Enter')
+        income_heading = page.get_by_role('heading', name='Ingresos y honorarios', exact=True)
+        await expect(income_heading).to_be_focused()
+        await expect(income_heading).to_be_in_viewport(ratio=1)
+        await page.set_viewport_size({"width": 390, "height": 844})
         await expect(page.get_by_text('QA cobro parcial', exact=True).first).to_be_visible()
         unpaid = await page.evaluate("async () => (await (await fetch('/api/state')).json()).records")
         income = next(record for record in unpaid if record['concept'] == 'QA cobro parcial')
@@ -145,4 +164,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

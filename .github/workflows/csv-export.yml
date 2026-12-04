@@ -1,0 +1,39 @@
+name: CSV export — Nagora Salud
+
+on:
+  pull_request:
+    branches: [main, integration/piloto-profesional-diciembre-2026]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  csv-export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt playwright==1.58.0
+          python -m playwright install --with-deps chromium
+      - name: Exactness and account isolation
+        run: python -m unittest -v test_csv_export
+      - name: Browser download and screenshots
+        run: python tests/run_visual_local.py
+        env:
+          NAGORA_QA_DEMO_ONLY: '0'
+          NAGORA_QA_SCRIPT: tests/csv_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nagora-csv-visual
+          path: artifacts/visual/csv-*.png
+          if-no-files-found: warn

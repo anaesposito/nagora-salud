@@ -24,3 +24,17 @@ authorization, encryption and access separation. Freshness status is a local
 QA signal, not an operational alert. A designated operator must verify the
 provider's point-in-time recovery, storage/retention policy, notification route,
 regular restoration and downtime targets before release. #37 remains closed.
+
+
+## Optional synthetic dispatch queue
+
+The archive verifier accepts the exact #76 test queue in public or the isolated
+`nagora_dispatch_qa` namespace (never both); it checks the known columns,
+includes all queue rows in pre-publication verification, then atomically deletes
+the queue together with session and both recovery records in the offline
+restoration. It does not alter live records. The isolated runner proves rollback
+when the queue delete fails, and verifies both pending and leased jobs are absent
+from a successful restore, so they cannot become eligible for resend. No worker
+or external transport runs during backup or restore. A production recovery
+procedure must likewise keep workers and consumers offline until sanitization
+passes and separately authorize reopening.

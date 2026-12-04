@@ -1,0 +1,20 @@
+name: Operational storage preflight — offline
+on:
+  push:
+    branches: [feat/storage-operational-preflight-20261204, qa/postgres-operational-controls-20261204]
+permissions:
+  contents: read
+jobs:
+  manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest -v test_storage_preflight
+      - name: Pending manifest must fail closed
+        run: |
+          set +e
+          python storage_preflight.py docs/storage-preflight.pending.json
+          rc=$?
+          set -e
+          test "$rc" -eq 1

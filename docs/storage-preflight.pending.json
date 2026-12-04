@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "environment_id": null,
+  "evidence_scope": "pending",
+  "rpo_target_seconds": 3600,
+  "rto_target_seconds": null,
+  "retention_days": 30,
+  "backup_interval_seconds": null,
+  "measured_rpo_seconds": null,
+  "measured_rto_seconds": null,
+  "checks": {
+    "persistent_instance_restart": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "external_independent_backup": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "encryption_at_rest_and_in_transit": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "least_privilege_and_key_access": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "hourly_backup_and_freshness": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "retention_and_verified_deletion": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "recovery_measured_offline": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "alert_recipient_and_missing_run": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "restore_revokes_credentials_and_dispatch": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "operational_owner_and_runbook": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "rto_target_approved": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    },
+    "approved_legal_gate_37": {
+      "state": "pending",
+      "environment_id": null,
+      "evidence_id": null,
+      "observed_on": null,
+      "valid_until": null,
+      "review_id": null
+    }
+  }
+}

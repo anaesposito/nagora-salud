@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from domain import *
 from liquidations import save_liquidation, list_liquidations
+from contacts import archive_contact, contact_history, get_contact, link_movement, save_contact, search_contacts, unlink_movement
 
 ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/liquidations.js':('liquidations.js','text/javascript'),'/style.css':('style.css','text/css')}
 AUTH_WINDOW = 900
@@ -116,6 +117,8 @@ class App(BaseHTTPRequestHandler):
             with closing(connect(self.server.database)) as db, db:
                 if write or path=='/api/state':
                     db.execute('BEGIN IMMEDIATE')
+                elif path=='/api/contacts' or re.fullmatch(r'/api/contacts/[0-9]{1,15}',path):
+                    db.execute('BEGIN')
                 result,cookie = self.route(db,path,write,data,parse_qs(parsed.query))
             self.respond(200,result,cookie=cookie)
         except PermissionError:
@@ -200,6 +203,19 @@ class App(BaseHTTPRequestHandler):
                         payers=[dict(r) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
                         reminders=[dict(r) for r in db.execute('SELECT * FROM reminder WHERE owner=? AND done=0 ORDER BY day',(owner,))],
                         today=cutoff,month=month),None
+        contact_detail = re.fullmatch(r'/api/contacts/([0-9]{1,15})',path)
+        if not write and path=='/api/contacts':
+            return {'contacts':search_contacts(db, owner, query.get('q',[''])[0],
+                    query.get('archived',['0'])[0]=='1')}, None
+        if not write and contact_detail:
+            ident=int(contact_detail[1])
+            history=contact_history(db,owner,ident)
+            history['available_movements']=[dict(r) for r in db.execute(
+                '''SELECT m.id,m.concept,m.day,m.amount FROM movement m
+                   LEFT JOIN administrative_contact_movement c ON c.owner=m.owner AND c.movement_id=m.id
+                   WHERE m.owner=? AND m.kind='income' AND m.void=0 AND c.movement_id IS NULL
+                   ORDER BY m.day DESC,m.id DESC''',(owner,))]
+            return history,None
         if not write:
             raise LookupError('Página inexistente.')
         if path=='/api/recovery':
@@ -257,6 +273,30 @@ class App(BaseHTTPRequestHandler):
                 raise ValueError('Ingresá un plazo entre 0 y 730 días.')
             terms=label(data.get('terms'),500) if data.get('terms') else ''
             db.execute('INSERT INTO payer(owner,kind,name,days,terms) VALUES(?,?,?,?,?)',(owner,kind,name,days,terms))
+        elif path=='/api/contacts':
+            save_contact(db,owner,{k:v for k,v in data.items() if k!='key'})
+        elif (contact_action := re.fullmatch(r'/api/contacts/([0-9]{1,15})/(edit|archive|restore|link|unlink)',path)):
+            ident,action=int(contact_action[1]),contact_action[2]
+            if action=='edit':
+                save_contact(db,owner,{k:v for k,v in data.items() if k!='key'},ident)
+            elif action in ('archive','restore'):
+                if set(data)-{'key'}:
+                    raise ValueError('Solicitud inválida.')
+                archive_contact(db,owner,ident,action=='archive')
+            else:
+                if set(data)-{'key','movement'} or type(data.get('movement')) is not int:
+                    raise ValueError('Elegí un movimiento válido.')
+                movement=data['movement']
+                if action=='link':
+                    get_contact(db,owner,ident)
+                    get_movement(db,owner,movement)
+                    assigned=db.execute('SELECT contact_id FROM administrative_contact_movement WHERE owner=? AND movement_id=?',
+                                        (owner,movement)).fetchone()
+                    if assigned and assigned['contact_id']!=ident:
+                        raise ValueError('Este ingreso ya está vinculado a otra ficha. Desvinculalo primero.')
+                    link_movement(db,owner,ident,movement)
+                else:
+                    unlink_movement(db,owner,ident,movement)
         elif path=='/api/profile':
             db.execute('UPDATE account SET name=? WHERE id=?',(label(data.get('name')),owner))
         else:

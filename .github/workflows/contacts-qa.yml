@@ -1,0 +1,40 @@
+name: Contacts QA — Nagora Salud
+on:
+  pull_request:
+    branches: [integration/piloto-profesional-diciembre-2026]
+    paths:
+      - 'contacts.py'
+      - 'migrations/005_contacts.sql'
+      - 'test_contacts*.py'
+      - 'tests/contact_browser.py'
+      - '.github/workflows/contacts-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contacts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Full integration tests
+        run: python -m unittest -v
+      - run: python -m pip install playwright==1.58.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Isolated synthetic contact browser
+        run: python tests/run_visual_local.py
+        env:
+          NAGORA_QA_DEMO_ONLY: '1'
+          NAGORA_QA_SCRIPT: tests/contact_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contacts-visual
+          path: artifacts/contact-visual/
+          if-no-files-found: warn

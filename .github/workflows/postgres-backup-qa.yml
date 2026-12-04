@@ -1,13 +1,19 @@
 name: PostgreSQL backup and restore — synthetic
 on:
   push:
-    branches: [feat/postgres-backup-marker-qa-20261204, qa/postgres-consolidated-20261204]
+    branches: [feat/postgres-backup-marker-qa-20261204, qa/postgres-consolidated-20261204, feat/postgres-backup-dispatch-purge-20261204, qa/postgres-operational-controls-20261204]
 permissions:
   contents: read
 jobs:
   backup:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    strategy:
+      matrix:
+        dispatch_layout: [none, public, isolated]
+    env:
+      NAGORA_BACKUP_DISPATCH_LAYOUT: ${{ matrix.dispatch_layout }}
     steps:
       - uses: actions/checkout@v4
       - run: bash tests/postgres/run-backup-qa.sh
+

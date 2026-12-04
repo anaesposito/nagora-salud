@@ -1,0 +1,17 @@
+name: PostgreSQL PoC — synthetic isolated runner
+on:
+  pull_request:
+    branches: [qa/controles-tecnicos-integrados-diciembre-2026]
+    paths:
+      - 'experiments/postgres-poc/**'
+      - '.github/workflows/postgres-poc.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-poc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated PostgreSQL transaction, durability and recovery experiment
+        run: bash experiments/postgres-poc/run.sh

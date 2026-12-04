@@ -30,6 +30,15 @@ async def main():
                 await page.locator(".home-overview").wait_for(timeout=15000)
             else:
                 raise AssertionError("Demo mode not available; run server with NAGORA_DEMO_ONLY=1")
+            if width <= 390:
+                primary = page.locator(".home-overview button.primary")
+                await expect(primary).to_have_count(1)
+                await expect(primary).to_have_text("Registrar ingreso")
+                assert await page.evaluate("scrollY") == 0, "Expected a fresh Home viewport"
+                box = await primary.bounding_box()
+                assert box and box["y"] >= 0 and box["y"] + box["height"] <= height, (
+                    f"Initial income action is not fully visible at {width}px: {box}")
+                print(f"PASS first Home action visible without scrolling at {width}px")
             await page.screenshot(path=str(OUT / f"home-{width}.png"), full_page=True)
             metrics = await page.evaluate("""() => ({
                 viewport: innerWidth,

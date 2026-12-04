@@ -64,15 +64,16 @@ jobs:
           lines=p.read_text(errors='replace').splitlines()
           speech=[x for x in lines if re.search(r'SPEECH OUTPUT|speaking|SPEECH DISPATCHER.*speak',x,re.I)]
           (folder/'orca-speech-only.txt').write_text('\n'.join(speech))
-          targets=('Concepto o prestación','Monto en pesos','Por cobrar')
+          targets=('Concepto o prestación','Monto en pesos','Por cobrar','monto mayor que cero','Guardado','Tus registros están actualizados')
           seen={t:any(t.casefold() in x.casefold() for x in speech) for t in targets}
           for t in targets:
               candidates=[x for x in lines if t.casefold() in x.casefold()]
               print('Target debug lines',t,len(candidates),'sample:',candidates[:3])
+              print('Matching speech',t,[x for x in speech if t.casefold() in x.casefold()][:2])
           print('Speech marker count:',len(speech),'sample:',speech[:10])
           print('Orca speech-log evidence:',seen)
           if not all(seen.values()):
-              raise SystemExit('Named controls not all verified in actual Orca speech log')
+              raise SystemExit('Not all named controls and live messages verified in actual Orca speech log')
           PY
       - uses: actions/upload-artifact@v4
         if: always()

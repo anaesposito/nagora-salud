@@ -115,9 +115,40 @@ async def main():
         if HEADFUL: await asyncio.sleep(1.5)
         # Invalid numeric value passes required checks but triggers server message.
         await type_text(page,'0')
-        await tab_to(page,modal.get_by_role('radio',name='Cobrado'))
-        await press(page,'ArrowRight')
-        await expect(modal.get_by_role('radio',name='Por cobrar')).to_be_checked()
+        cobrado=modal.get_by_role('radio',name='Cobrado')
+        pending=modal.get_by_role('radio',name='Por cobrar')
+        await tab_to(page,cobrado)
+        if OS_KEYS:
+            # GNOME Orca documents Orca+A to toggle browse/focus; Desktop modifier is Insert.
+            # Some controls already enter focus mode when reached with Tab. Observe the
+            # reader's actual mode message so we do not assume which initial mode applies.
+            debug=OUT/'orca-debug.log'
+            mode_events=[]
+            for attempt in range(2):
+                offset=debug.stat().st_size if debug.exists() else 0
+                await xdo('key','--clearmodifiers','Insert+a')
+                await asyncio.sleep(1.6)
+                with debug.open('rb') as stream:
+                    stream.seek(offset)
+                    recent=stream.read().decode(errors='replace')
+                speech=[line for line in recent.splitlines() if 'SPEECH OUTPUT:' in line]
+                focus=[line for line in speech if 'focus mode' in line.casefold() or 'browse mode' in line.casefold()]
+                mode_events.extend(focus)
+                print(f'Orca+A attempt {attempt+1}, mode speech:',focus)
+                if focus and 'browse mode' in focus[-1].casefold():
+                    continue
+                if not await cobrado.evaluate('e => e === document.activeElement'):
+                    await tab_to(page,cobrado)
+                await press(page,'ArrowRight')
+                await asyncio.sleep(1.6)
+                if await pending.is_checked():
+                    break
+            (OUT/'mode-events.txt').write_text('\n'.join(mode_events),encoding='utf-8')
+        else:
+            await press(page,'ArrowRight')
+        await expect(pending).to_be_checked()
+        if HEADFUL: await asyncio.sleep(2)
+        print('PASS native radio selected Por cobrar')
         nodes=await ax_dump(cdp,'04-radio-changed')
         assert props(by_name(nodes,'radio','Por cobrar')).get('checked') in (True,'true')
         submit=modal.get_by_role('button',name='Guardar ingreso')
@@ -138,11 +169,12 @@ async def main():
         heading=page.get_by_role('heading',name='Ingresos y honorarios',exact=True)
         await expect(heading).to_be_focused()
         await expect(page.get_by_role('status')).to_have_text('Guardado. Tus registros están actualizados.')
-        if HEADFUL: await asyncio.sleep(1)
+        if HEADFUL: await asyncio.sleep(1.5)
         nodes=await ax_dump(cdp,'06-saved')
         status=by_name(nodes,'status','')
         assert props(status).get('live')=='polite',props(status)
         assert any(value(n,'role')=='StaticText' and 'Guardado.' in (value(n,'name') or '') for n in nodes)
+        if HEADFUL: await asyncio.sleep(2)
         row=page.get_by_role('button').filter(has_text='QA accesibilidad alfa')
         await activate(page,row)
         await expect(page.get_by_role('dialog')).to_be_visible()

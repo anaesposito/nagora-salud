@@ -74,6 +74,26 @@ class SecurityBoundaryTests(unittest.TestCase):
                 self.assertNotIn(marker.encode(), response)
                 self.assertTrue(response)
 
+    def test_ambiguous_or_truncated_body_cannot_create_demo_account(self):
+        from contextlib import closing
+        from domain import connect
+        with closing(connect(self.server.database)) as db:
+            before = db.execute("SELECT COUNT(*) FROM account").fetchone()[0]
+        for framing in ("Content-Length: 10", "Content-Length: 2\r\nContent-Length: 2",
+                        "Content-Length: 2\r\nTransfer-Encoding: chunked"):
+            with self.subTest(framing=framing):
+                with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) as sock:
+                    sock.sendall((f"POST /api/demo HTTP/1.1\r\nHost: localhost\r\n"
+                                  f"Origin: {self.server.origin}\r\nContent-Type: application/json\r\n"
+                                  f"{framing}\r\n\r\n{{}}").encode())
+                    sock.shutdown(socket.SHUT_WR)
+                    response = b""
+                    while chunk := sock.recv(4096):
+                        response += chunk
+                self.assertIn(b" 400 ", response.split(b"\r\n", 1)[0])
+        with closing(connect(self.server.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM account").fetchone()[0], before)
+
     def test_cross_origin_write_rejected(self):
         status, _ = self.request(
             "POST", "/api/login",

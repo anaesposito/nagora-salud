@@ -1,7 +1,7 @@
 name: PostgreSQL guarded runtime QA
 on:
   push:
-    branches: [feat/postgres-guarded-runtime-20261204]
+    branches: [feat/postgres-guarded-runtime-20261204, fix/http-framing-qa-20261204, qa/postgres-consolidated-20261204]
 permissions:
   contents: read
 jobs:

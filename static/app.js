@@ -4,9 +4,10 @@ const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const sources = ['Obra social','Prepaga','Particular','Otro'];
 const categories = ['Alquiler','Servicios','Insumos','Matrícula profesional','Equipamiento','Impuestos','Software','Otros'];
-const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil'];
-let demoOnly=false;
+const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil','Personas'];
+let demoOnly=false, emailRecovery=false;
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
+let contactItems=[], contactDetail=null, contactQuery='', includeArchived=false;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const pesos = cents => {
   const exact = BigInt(cents);
@@ -35,7 +36,7 @@ const shapes = {
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${shapes[name]}</svg>`;
 const sourceIcons=['bank','shield','people','more'];
-const navIcons=['home','coins','clock','wallet','bank','chart','calendar','people'];
+const navIcons=['home','coins','clock','wallet','bank','chart','calendar','people','people'];
 const brand = '<div class="brand"><svg aria-hidden="true" viewBox="0 0 56 44"><path fill="#087f73" d="M2 34 12 10c2-5 6-7 11-7 5 0 8 3 10 7l5 12 6-15c1-3 3-4 6-4h5L44 33c-2 5-5 7-10 7-4 0-7-2-9-6l-6-13-5 13c-1 4-4 6-8 6H0z"/></svg><div>Nagora<br>Salud</div></div>';
 const button = (action,label,primary=false) => `<button type="button" data-action="${action}" ${primary?'class="primary"':''}>${label}</button>`;
 const options = (items, selected) => items.map(item => {
@@ -71,9 +72,84 @@ async function api(path, data) {
 }
 async function refresh(month=state?.month) {
   state = await api('state'+(month?'?month='+encodeURIComponent(month):''));
+  if (page==='Personas') await loadContacts(contactDetail?.contact.id);
+  else render();
+}
+// Export only the selected-month events, plus the same explicitly labelled
+// account-wide balances already shown in the app. Never include profile,
+// credentials, contact details, references, or revision notes.
+function monthlyCSV(snapshot) {
+  const {month, records, totals} = snapshot;
+  const cell = value => {
+    const text = String(value ?? '');
+    // Protect spreadsheet consumers against formula injection, including
+    // leading controls/whitespace, BOM and full-width operator variants.
+    const guarded = /^[\s\u0000-\u001f\u007f\ufeff]*[=+@\-＝＋＠－]/u.test(text)
+      || /^[\t\r\n]/u.test(text) ? "'" + text : text;
+    return '"' + guarded.replaceAll('"','""') + '"';
+  };
+  const moneyCell = cents => {
+    if (!Number.isSafeInteger(cents)) {
+      throw new Error('El importe supera el rango de exportación exacta. No se descargaron los datos.');
+    }
+    const value = BigInt(cents);
+    const absolute = value < 0n ? -value : value;
+    return (value < 0n ? '-' : '') + absolute / 100n + ',' + String(absolute % 100n).padStart(2,'0');
+  };
+  const rows = [['Tipo','Mes','Concepto o indicador','Fecha','Estado','Importe ARS'].map(cell).join(';')];
+  const append = (type, concept, date, status, amount) => rows.push(
+    [type,month,concept,date,status].map(cell).concat(moneyCell(amount)).join(';')
+  );
+  for (const [label,key] of [
+    ['Cobrado en el mes','received'], ['Pagado en el mes','spent'],
+    ['Me queda según registros','net'], ['Resultado de mi actividad','activity'],
+    ['Honorarios generados en el mes','generated'], ['Descuentos y ajustes del mes','discounts'],
+    ['Por cobrar (todos los meses)','pending'], ['Retenciones registradas (todos los meses)','retained']
+  ]) append('Resumen',label,'','',totals[key]);
+  for (const record of records) {
+    const kind = record.kind === 'income' ? 'Ingreso' : 'Gasto';
+    if (record.day.startsWith(month)) {
+      append(kind + ' registrado',record.concept,record.day,record.state,record.amount);
+    }
+    // The current effective settlements are the source of the screen totals;
+    // a reversed payment no longer appears and a corrected payment appears once.
+    if (!record.void) {
+      for (const entry of record.settlements) {
+        if (entry.day.startsWith(month)) {
+          const type = entry.reason === 'Pago' ? (record.kind === 'income' ? 'Cobro' : 'Pago de gasto') : entry.reason;
+          append(type,record.concept,entry.day,record.state,entry.amount);
+        }
+      }
+    }
+  }
+  return '\ufeff' + rows.join('\r\n') + '\r\n';
+}
+async function exportMonth() {
+  const requested = state.month;
+  const previous = state;
+  // Revalidate the cookie on the server: stale sessions cannot export
+  // cached data after logging out in another tab.
+  const snapshot = await api('state?month='+encodeURIComponent(requested));
+  if (state !== previous || page !== 'Resultado' || document.querySelector('input[name=month]')?.value !== requested) return;
+  const content = monthlyCSV(snapshot);
+  state = snapshot;
   render();
+  const url = URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));
+  const download = document.createElement('a');
+  download.href = url;
+  download.download = 'nagora-movimientos-'+requested+'.csv';
+  document.body.append(download);
+  try { download.click(); }
+  finally {
+    download.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  document.querySelector('[data-action="export-month"]')?.focus();
+  notify('Se preparó el archivo del mes elegido.');
 }
 function auth(register=false) {
+  contactItems=[]; contactDetail=null; contactQuery=''; includeArchived=false;
+  page='Inicio';
   if(demoOnly) {
     layout.innerHTML=`<main id="main" class="auth" tabindex="-1">${brand}<section class="panel"><h1>Probá Nagora Salud</h1><p>Usá datos ficticios. Cada sesión de prueba es independiente y los cambios pueden perderse si el servicio se reinicia.</p>${button('demo','Entrar a la demo',true)}</section></main>`;
     return;
@@ -176,9 +252,54 @@ function projectionDetail(projection, totals) {
       : `<strong>Caja estimada al cierre: ${pesos(estimate)}</strong>`}
     <p>El saldo bancario puede ser distinto.</p></details>`;
 }
+function contactTitle(contact) { return contact.name || 'Ficha sin nombre'; }
+async function loadContacts(ident=null) {
+  const snapshot = state;
+  if (ident !== null && ident !== undefined) {
+    const detail=await api('contacts/'+ident);
+    if (state !== snapshot || page!=='Personas') return;
+    contactDetail=detail;
+  } else {
+    const result=await api('contacts?q='+encodeURIComponent(contactQuery)+'&archived='+Number(includeArchived));
+    if (state !== snapshot || page!=='Personas') return;
+    contactItems=result.contacts;
+    contactDetail=null;
+  }
+  render();
+}
+function contactsPage() {
+  if (!contactDetail) {
+    return heading('Personas','Fichas administrativas opcionales. No guardes información clínica.',button('contact-new','Agregar ficha',true))+
+      `<section class="panel"><form data-contact-search="true">
+        ${field('Buscar por nombre o contacto','contact-query',contactQuery,'search',false)}
+        <label><input type="checkbox" name="include-archived" ${includeArchived?'checked':''}> Mostrar fichas archivadas</label>
+        <div class="toolbar"><button type="submit">Buscar</button></div>
+        <p class="error" role="alert"></p></form>
+        <h2>Mis fichas</h2>${contactItems.map(c=>`<article class="entry row"><div><h3>${esc(contactTitle(c))}</h3><p>${esc(c.contact||'Sin contacto')}${c.archived?' · Archivada':''}</p></div>${button('contact-show:'+c.id,'Ver ficha')}</article>`).join('')||'<p>No encontramos fichas. Agregá una o cambiá la búsqueda.</p>'}</section>`;
+  }
+  const {contact, movements, pending, available_movements}=contactDetail;
+  return heading(esc(contactTitle(contact)),contact.archived?'Ficha archivada':'Ficha administrativa',
+    !contact.archived && available_movements.length?button('contact-link:'+contact.id,'Vincular ingreso',true):'')+
+    `<section class="panel"><p>Contacto: ${esc(contact.contact||'Sin contacto')}</p>
+      <div class="toolbar">${button('contacts-list','Volver a fichas')}${button('contact-edit:'+contact.id,'Editar ficha')}${button((contact.archived?'contact-restore:':'contact-archive:')+contact.id,contact.archived?'Restaurar ficha':'Archivar ficha')}</div>
+      ${!contact.archived&&!available_movements.length?'<p class="muted">No hay ingresos sin vincular. Podés registrarlos en Ingresos.</p>':''}
+      <h2>Por cobrar</h2><ul><li>Particular: ${pesos(pending.particular)}</li><li>Financiador: ${pesos(pending.financiador)}</li><li>Otro origen: ${pesos(pending.otro)}</li></ul></section>
+      <section class="panel"><h2>Historial financiero</h2>
+      ${movements.map(r=>`<article class="entry"><h3>${esc(r.concept)}</h3><p>${esc(r.payer_name||r.source)} · ${dateText(r.day)} · ${pesos(r.amount)} · ${esc(r.state)}</p>
+        <p>Cobrado: ${pesos(r.cash)} · Por cobrar: ${pesos(r.void?0:r.balance)}</p>
+        <div class="toolbar">${button('show:'+r.id,'Ver movimiento')}${button('contact-unlink:'+contact.id+':'+r.id,'Desvincular')}</div></article>`).join('')||'<p>No hay ingresos vinculados. Usá «Vincular ingreso» para agregar uno existente.</p>'}</section>`;
+}
+function contactForm(contact=null) {
+  formDialog(contact?'Editar ficha':'Agregar ficha',contact?'contacts/'+contact.id+'/edit':'contacts',
+    '<p>Completá el nombre o un contacto. Ambos son opcionales por separado. No ingreses información clínica.</p>'+
+    field('Nombre o alias','name',contact?.name,'text',false)+field('Contacto (teléfono o correo)','contact',contact?.contact,'text',false),'Guardar ficha');
+  dialog.querySelector('[name="name"]').maxLength=120;
+  dialog.querySelector('[name="contact"]').maxLength=160;
+}
 function renderPage() {
   const {totals,records,payers,profile} = state;
   const pending = records.filter(r=>r.kind==='income' && !r.void && r.balance);
+  if (page==='Personas') return contactsPage();
   if (page==='Inicio') {
     const first = commitments()[0];
     const pendingLabel = pending.length===1?'1 cobro pendiente':pending.length+' cobros pendientes';
@@ -223,13 +344,21 @@ function renderPage() {
       const items=records.filter(r=>r.payer===p.id&&!r.void);
       const payments=items.flatMap(r=>r.settlements.filter(s=>s.reason==='Pago').map(s=>Math.max(0,(Date.parse(s.day)-Date.parse(r.day))/86400000)));
       const avg=payments.length?Math.round(payments.reduce((a,b)=>a+b,0)/payments.length)+' días promedio desde la prestación':'Sin cobros registrados';
-      return `<article class="entry"><h3>${esc(p.name)}</h3><p>${esc(p.kind)} · Plazo esperado: ${p.days} días</p>
+      const agreements=p.agreements||[];
+      const active=agreements.find(a=>a.valid_from<=state.today&&(!a.valid_until||a.valid_until>=state.today));
+      return `<article class="entry"><h3>${esc(p.name)}</h3><p>${esc(p.kind)} · ${active?'Plazo acordado: '+active.days+' días':'Sin convenio vigente'}</p>
         <p>Me deben ${pesos(sum(items,'balance'))} · Cobré ${pesos(sum(items,'cash'))}</p>
-        <p>${avg} · ${items.filter(r=>r.balance).length} movimientos pendientes</p><p>${esc(p.terms)}</p></article>`;
+        <details><summary>Ver convenios y plazos</summary>
+        <p>${avg} · ${items.filter(r=>r.balance).length} movimientos pendientes</p>
+        ${agreements.length?agreements.map(a=>agreementSummary(p,a)).join(''):'<p>No hay convenios con fechas registrados.</p>'}
+        <p class="muted">Plazo informado al registrar la entidad, sin vigencia: ${p.days} días.</p>
+        ${p.terms?'<p>'+esc(p.terms)+'</p>':''}
+        <p>Los descuentos acordados son una referencia. Registrá los reales al cargar cada liquidación.</p>
+        ${button('agreement:'+p.id,'Agregar convenio')}</details></article>`;
     }).join('')||'Agregá una entidad para poder registrar sus liquidaciones.'}</section>`;
   if(page==='Resultado') return heading('Resultado de mi actividad','Dos formas de mirar el mes.') +
     `<div class="toolbar">${period()}</div><div class="cards">${card('Me queda según registros',totals.net,'mint')}${card('Resultado de mi actividad',totals.activity)}</div>
-    <section class="panel"><h2>¿Cómo se calcula?</h2><details><summary>Me queda según registros</summary><p>Cobros recibidos menos gastos pagados. Puede diferir del saldo de tu cuenta y de lo que queda después de impuestos.</p></details>
+    <section class="panel"><h2>Descargar movimientos del mes</h2><p>El archivo incluye los movimientos del mes elegido y un resumen. Lo pendiente y las retenciones acumuladas se muestran aparte.</p>${button('export-month','Descargar CSV',true)}</section><section class="panel"><h2>¿Cómo se calcula?</h2><details><summary>Me queda según registros</summary><p>Cobros recibidos menos gastos pagados. Puede diferir del saldo de tu cuenta y de lo que queda después de impuestos.</p></details>
     <details><summary>Resultado de mi actividad</summary><p>Honorarios y gastos según la fecha registrada. Los descuentos aceptados y otros ajustes se restan en el mes registrado. Las retenciones no se restan como pérdida definitiva ni aumentan caja.</p><p>Honorarios generados en el mes: ${pesos(totals.generated)}. Descuentos y ajustes del mes: ${pesos(totals.discounts)}.</p><p>Retenciones registradas acumuladas: ${pesos(totals.retained)}. Revisá su clasificación en las liquidaciones; no se presumen recuperadas ni perdidas.</p></details>
     <h3>Impuestos pendientes</h3><p>${pesos(sum(records.filter(r=>r.kind==='expense'&&r.source==='Impuestos'&&!r.void),'balance'))} · Se restan de “Me queda” cuando los pagás.</p></section>`;
   if(page==='Calendario') return heading('Próximos compromisos','Cobros, vencimientos y recordatorios.') +
@@ -261,10 +390,31 @@ function openDialog(title,html,wide=false) {
 function formDialog(title,endpoint,html,submit='Guardar') {
   openDialog(title,`<form data-endpoint="${endpoint}">${html}<p class="error" role="alert"></p><button class="primary">${submit}</button></form>`);
 }
+function requestEmailRecovery(email='') {
+  openDialog('Recuperar contraseña',`<p>Ingresá tu correo para solicitar un código de recuperación.</p>
+    <form data-endpoint="recovery/email/request">${field('Correo electrónico','email',email,'email')}
+      <p class="error" role="alert"></p><button class="primary">Enviar código de recuperación</button></form>
+    <div class="toolbar">${button('reset-offline','Ya tengo un código guardado')}</div>`);
+}
+function redeemEmailRecovery(email,message) {
+  openDialog('Elegí una nueva contraseña',`<p role="status">${esc(message)}</p>
+    <p>Revisá tu correo. El código vence en 15 minutos.</p>
+    <form data-endpoint="recovery/email/reset"><input type="hidden" name="email" value="${esc(email)}">
+      <label>Código de recuperación<input name="code" autocomplete="one-time-code" maxlength="64" required></label>
+      <label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      <small>Usá al menos 12 caracteres.</small><p class="error" role="alert"></p>
+      <button class="primary">Cambiar contraseña</button></form>
+    <div class="toolbar">${button('reset-email-again','Solicitar otro código o cambiar el correo')}</div>`);
+}
 const SpeechInput = window.SpeechRecognition || window.webkitSpeechRecognition;
 let stopDictation;
 dialog.addEventListener('close', () => {
-  if (!dialog.open) stopDictation?.();
+  if (dialog.open) return;
+  stopDictation?.();
+  // A dismissed recovery dialog must not retain e-mail, codes or passwords in the DOM.
+  if (dialog.querySelector('form[data-endpoint="reset"],form[data-endpoint="recovery"],form[data-endpoint^="recovery/email/"],input[name="recovery-code"]')) {
+    dialog.replaceChildren();
+  }
 });
 
 function voicePanel(kind) {
@@ -396,6 +546,36 @@ function registerIncome(source='',draft={}) {
   dialog.querySelector('.choices [aria-pressed="true"], .choices button')?.focus();
   if(source) dialog.querySelector('.choices [aria-pressed="true"]')?.focus();
 }
+function agreementSummary(payer, agreement) {
+  const a=agreement;
+  const status=a.valid_from>state.today?'Próximo':a.valid_until&&a.valid_until<state.today?'Finalizado':'Vigente';
+  const discounts=[];
+  if(a.discount_basis_points!==null) discounts.push(amountInput(a.discount_basis_points)+' %');
+  if(a.discount_fixed_cents!==null) discounts.push(pesos(a.discount_fixed_cents));
+  return `<section class="entry"><h4>${status} · Desde ${dateText(a.valid_from)} ${a.valid_until?'hasta '+dateText(a.valid_until):'(sin fecha de fin)'}</h4>
+    <p>Plazo esperado: ${a.days} días</p>
+    <p>Descuentos acordados: ${discounts.join(' y ')||'No informados'}</p>
+    ${button('agreement:'+payer.id+':'+a.id,'Editar convenio')}</section>`;
+}
+function agreementForm(payer, agreement) {
+  if(!payer) throw new Error('No encontramos esa entidad.');
+  const a=agreement||{};
+  formDialog(agreement?'Editar convenio':'Agregar convenio','payers/'+payer.id+'/agreements'+(agreement?'/'+a.id+'/edit':''),
+    `<p>${esc(payer.name)}</p>
+    ${field('Vigente desde','valid_from',a.valid_from||'','date')}
+    ${field('Vigente hasta (opcional)','valid_until',a.valid_until||'','date',false)}
+    ${field('Plazo esperado en días','days',a.days??'','number')}
+    <details ${agreement?'open':''}><summary>Descuentos acordados (opcional)</summary>
+    ${field('Porcentaje (%)','discount_percent',a.discount_basis_points==null?'':amountInput(a.discount_basis_points),'text',false)}
+    ${field('Monto fijo en pesos','discount_fixed',a.discount_fixed_cents==null?'':amountInput(a.discount_fixed_cents),'text',false)}
+    <p>Si no conocés el descuento, dejá los campos vacíos. Esto no modifica ningún cobro o gasto; registrá el importe real al cargar la liquidación.</p></details>`,
+    'Guardar convenio');
+  const form=dialog.querySelector('form');
+  form.elements.days.min='0';
+  form.elements.days.max='730';
+  form.elements.discount_percent.inputMode=form.elements.discount_fixed.inputMode='decimal';
+  form.dataset.agreement='1';
+}
 function paymentForm(record, payment, reverse) {
   if (!payment || record.void) throw new Error('Volvé a abrir el detalle del cobro.');
   const route = `movements/${record.id}/payments/${payment.id}/${reverse?'reverse':'correct'}`;
@@ -425,6 +605,7 @@ async function action(name) {
   const [command,arg,paymentId]=name.split(':');
   const r=state?.records.find(m=>String(m.id)===arg);
   switch(command) {
+    case 'export-month': await exportMonth(); break;
     case 'liquidations': liquidationList(); break;
     case 'liquidation-new': startLiquidation(); break;
     case 'liquidation-show': liquidationDetail(Number(arg)); break;
@@ -432,16 +613,43 @@ async function action(name) {
     case 'liquidation-back': liquidationBack(Number(arg)); break;
     case 'login': case 'register': auth(command==='register'); break;
     case 'reset':
-      formDialog('Recuperar contraseña','reset',field('Correo electrónico','email','','email')+
-        field('Código de recuperación','code')+field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
+      if (emailRecovery) { requestEmailRecovery(); break; }
+      // fall through for the previously generated offline code
+    case 'reset-offline':
+      formDialog('Recuperar contraseña','reset',(!emailRecovery?'<p>El envío por correo todavía no está disponible. Si guardaste un código desde Perfil, usalo acá.</p>':'<p>Ingresá el código que guardaste desde Perfil.</p>')+
+        field('Correo electrónico','email','','email')+field('Código de recuperación','code')+
+        field('Nueva contraseña (12 caracteres o más)','password','','password'),'Cambiar contraseña');
       break;
+    case 'reset-email-again':
+      requestEmailRecovery(dialog.querySelector('[name="email"]').value); break;
     case 'recovery':
       formDialog('Generar código de recuperación','recovery','<p>Guardá el código en un lugar seguro. Dura 30 días y podés usarlo una sola vez. Al generar uno nuevo, el anterior deja de funcionar.</p>'+
         field('Contraseña actual','password','','password'),'Generar código');
       break;
     case 'demo': await api('demo',{}); await refresh(); break;
     case 'logout': await api('logout',{}); state=null; page='Inicio'; origin=''; status=''; auth(); break;
-    case 'page': page=arg; render(); document.querySelector('main').focus(); break;
+    case 'page':
+      page=arg;
+      if(page==='Personas') { contactDetail=null; contactQuery=''; includeArchived=false; await loadContacts(); }
+      else render();
+      document.querySelector('main').focus(); break;
+    case 'contacts-list': await loadContacts(); document.querySelector('main').focus(); break;
+    case 'contact-show': await loadContacts(Number(arg)); document.querySelector('main').focus(); break;
+    case 'contact-new': contactForm(); break;
+    case 'contact-edit': contactForm(contactDetail.contact); break;
+    case 'contact-link':
+      formDialog('Vincular ingreso','contacts/'+arg+'/link',
+        '<p>Elegí un ingreso ya registrado. No se creará un movimiento nuevo.</p>'+
+        select('Ingreso','movement',contactDetail.available_movements.map(m=>[m.id,m.concept+' · '+dateText(m.day)+' · '+pesos(m.amount)])),'Vincular ingreso');
+      break;
+    case 'contact-unlink':
+      formDialog('Desvincular ingreso','contacts/'+arg+'/unlink',
+        '<p>El movimiento y sus cobros se conservan. Solo se quitará el vínculo con esta ficha.</p><input name="movement" type="hidden" value="'+esc(paymentId)+'">','Desvincular ingreso');
+      break;
+    case 'contact-archive': case 'contact-restore':
+      formDialog(command==='contact-archive'?'Archivar ficha':'Restaurar ficha','contacts/'+arg+'/'+(command==='contact-archive'?'archive':'restore'),
+        '<p>Los ingresos y su historial se conservan.</p>',command==='contact-archive'?'Archivar ficha':'Restaurar ficha');
+      break;
     case 'close': dialog.close(); break;
     case 'voice-listen': listenToMovement(); break;
     case 'voice-apply': applyMovementPhrase(); break;
@@ -477,8 +685,14 @@ async function action(name) {
     case 'void': formDialog('Anular movimiento','movements/'+arg+'/void',`<p>Se quitará de los totales junto con sus pagos. Podés consultar el movimiento anulado después.</p>${field('Motivo','note')}`,'Confirmar anulación'); break;
     case 'remind': formDialog('Crear recordatorio','movements/'+arg+'/remind',field('¿Cuándo?','day',state.today,'date')+field('¿Qué querés recordar?','note',r.concept)); break;
     case 'done': await api('reminders/'+arg,{key:crypto.randomUUID()}); await refresh(); notify('Recordatorio completado.'); break;
+    case 'agreement': {
+      const payer=state.payers.find(item=>String(item.id)===arg);
+      const agreement=paymentId&&payer?.agreements.find(item=>String(item.id)===paymentId);
+      if(paymentId&&!agreement) throw new Error('No encontramos ese convenio.');
+      agreementForm(payer,agreement); break;
+    }
     case 'payer': formDialog('Agregar entidad','payers',select('Tipo','kind',sources.slice(0,2))+field('Nombre','name')+
-      field('Plazo esperado en días','days','30','number')+field('Prestaciones, honorarios y descuentos acordados','terms','','text',false)); break;
+      field('Plazo esperado en días','days','','number')+field('Prestaciones, honorarios y descuentos acordados','terms','','text',false)); break;
   }
 }
 document.addEventListener('click',async event=>{
@@ -515,6 +729,17 @@ document.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target;
   if (form.dataset.liquidationStep) { await submitLiquidation(form); return; }
+  if (form.dataset.contactSearch) {
+    const values=new FormData(form);
+    contactQuery=String(values.get('contact-query')||'');
+    includeArchived=values.get('include-archived')==='on';
+    const submit=form.querySelector('button[type="submit"]');
+    submit.disabled=true;
+    try { await loadContacts(); document.querySelector('[name="contact-query"]').focus(); }
+    catch(error) { form.querySelector('.error').textContent=error.message; }
+    finally { submit.disabled=false; }
+    return;
+  }
   const submit=form.querySelector('button.primary');
   const errorBox=form.querySelector('.error');
   if(submit.disabled) return;
@@ -522,10 +747,13 @@ document.addEventListener('submit',async event=>{
   submit.disabled=true;
   errorBox.textContent='';
   const data=Object.fromEntries(new FormData(form));
-  for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
+  const contactWrite=form.dataset.endpoint==='contacts'||form.dataset.endpoint.startsWith('contacts/');
+  if(contactWrite) {
+    if('movement' in data) data.movement=Number(data.movement);
+  } else for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
   const paymentMovement = form.dataset.paymentMovement;
-  if (paymentMovement) {
-    data.version = Number(form.dataset.paymentVersion);
+  if (paymentMovement || form.dataset.agreement) {
+    if(paymentMovement) data.version = Number(form.dataset.paymentVersion);
     const payload = JSON.stringify(data);
     if (form.dataset.payload !== payload) {
       form.dataset.payload = payload;
@@ -543,10 +771,16 @@ document.addEventListener('submit',async event=>{
       codeField.select();
       return;
     }
-    if(form.dataset.endpoint==='reset') {
+    if(form.dataset.endpoint==='recovery/email/request') {
+      redeemEmailRecovery(data.email,result.message);
+      return;
+    }
+    if(form.dataset.endpoint==='reset'||form.dataset.endpoint==='recovery/email/reset') {
       dialog.close();
+      dialog.replaceChildren();
       state=null;
       auth();
+      layout.querySelector('form input[name="email"]')?.focus();
       notify('Contraseña actualizada. Ya podés ingresar.');
       return;
     }
@@ -563,6 +797,9 @@ document.addEventListener('submit',async event=>{
     }
     if(dialog.open) dialog.close();
     const previous=state;
+    if(form.dataset.endpoint==='contacts') {
+      contactQuery=''; includeArchived=false; contactDetail=null;
+    }
     if(form.dataset.endpoint==='movements') {
       page=data.kind==='income'?'Ingresos':'Gastos';
       origin=''; status='';
@@ -587,4 +824,4 @@ document.addEventListener('submit',async event=>{
   }
   finally { submit.disabled=false; }
 });
-api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
+api('config').then(config=>{ demoOnly=config.demoOnly; emailRecovery=config.emailRecovery===true; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));

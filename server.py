@@ -13,7 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
 from domain import *
+from email_recovery import request_code, redeem_code
 from liquidations import save_liquidation, list_liquidations
+from payer_agreements import list_agreements, write_agreement
+from contacts import archive_contact, contact_history, get_contact, link_movement, save_contact, search_contacts, unlink_movement
 
 ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/liquidations.js':('liquidations.js','text/javascript'),'/style.css':('style.css','text/css')}
 AUTH_WINDOW = 900
@@ -88,7 +91,8 @@ class App(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if not write and path=='/api/config':
-                self.respond(200,{'demoOnly':self.server.demo_only})
+                self.respond(200,{'demoOnly':self.server.demo_only,
+                                  'emailRecovery':not self.server.demo_only and self.server.recovery_transport is not None})
                 return
             if not write and path in ASSETS:
                 filename,mime = ASSETS[path]
@@ -109,13 +113,16 @@ class App(BaseHTTPRequestHandler):
                 data = json.loads(raw)
                 if not isinstance(data,dict):
                     raise ValueError('Solicitud inválida.')
-                if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo'):
+                if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo',
+                            '/api/recovery/email/request', '/api/recovery/email/reset'):
                     if not allow_auth(self.server.database, self.client_address[0], data.get('email')):
                         self.respond(429, {'error':'Hubo muchos intentos. Esperá 15 minutos y volvé a intentar.'})
                         return
             with closing(connect(self.server.database)) as db, db:
                 if write or path=='/api/state':
                     db.execute('BEGIN IMMEDIATE')
+                elif path=='/api/contacts' or re.fullmatch(r'/api/contacts/[0-9]{1,15}',path):
+                    db.execute('BEGIN')
                 result,cookie = self.route(db,path,write,data,parse_qs(parsed.query))
             self.respond(200,result,cookie=cookie)
         except PermissionError:
@@ -147,6 +154,13 @@ class App(BaseHTTPRequestHandler):
             account = None
         if write and self.server.demo_only and path in ('/api/register','/api/login','/api/reset'):
             raise LookupError('Esta versión está habilitada para probar con datos de ejemplo.')
+        if write and path in ('/api/recovery/email/request', '/api/recovery/email/reset'):
+            if self.server.demo_only or self.server.recovery_transport is None:
+                raise LookupError('La recuperación por correo todavía no está disponible.')
+            if path.endswith('/request'):
+                return request_code(db,data.get('email'),self.server.recovery_transport),None
+            result=redeem_code(db,data.get('email'),data.get('code'),data.get('password'),encode_password)
+            return result,self.cookie('',0)
         if write and path=='/api/reset':
             email=label(data.get('email'),254).lower()
             code=label(data.get('code'),64)
@@ -158,6 +172,7 @@ class App(BaseHTTPRequestHandler):
             db.execute('UPDATE account SET secret=? WHERE id=?',(encode_password(new_secret),recovery['id']))
             db.execute('DELETE FROM session WHERE owner=?',(recovery['id'],))
             db.execute('DELETE FROM recovery WHERE owner=?',(recovery['id'],))
+            db.execute('DELETE FROM email_recovery WHERE owner=?',(recovery['id'],))
             return {'ok':True},self.cookie('',0)
         if write and path in ('/api/register','/api/login','/api/demo'):
             if path=='/api/demo':
@@ -197,9 +212,25 @@ class App(BaseHTTPRequestHandler):
             return dict(profile=dict(name=account['name'],demo=bool(account['demo'])),records=records,totals=totals,
                         projection=closing_projection(records,totals,month,cutoff),
                         liquidations=list_liquidations(db,owner),
-                        payers=[dict(r) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
+                        payers=[dict(r,agreements=list_agreements(db,owner,r['id'])) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
                         reminders=[dict(r) for r in db.execute('SELECT * FROM reminder WHERE owner=? AND done=0 ORDER BY day',(owner,))],
                         today=cutoff,month=month),None
+        agreement_route = re.fullmatch(r'/api/payers/([0-9]{1,15})/agreements(?:/([0-9]{1,15})/edit)?',path)
+        if agreement_route and write:
+            return write_agreement(db,owner,int(agreement_route[1]),data,int(agreement_route[2]) if agreement_route[2] else None),None
+        contact_detail = re.fullmatch(r'/api/contacts/([0-9]{1,15})',path)
+        if not write and path=='/api/contacts':
+            return {'contacts':search_contacts(db, owner, query.get('q',[''])[0],
+                    query.get('archived',['0'])[0]=='1')}, None
+        if not write and contact_detail:
+            ident=int(contact_detail[1])
+            history=contact_history(db,owner,ident)
+            history['available_movements']=[dict(r) for r in db.execute(
+                '''SELECT m.id,m.concept,m.day,m.amount FROM movement m
+                   LEFT JOIN administrative_contact_movement c ON c.owner=m.owner AND c.movement_id=m.id
+                   WHERE m.owner=? AND m.kind='income' AND m.void=0 AND c.movement_id IS NULL
+                   ORDER BY m.day DESC,m.id DESC''',(owner,))]
+            return history,None
         if not write:
             raise LookupError('Página inexistente.')
         if path=='/api/recovery':
@@ -220,6 +251,8 @@ class App(BaseHTTPRequestHandler):
         key = label(data.get('key'),80)
         if db.execute('SELECT 1 FROM liquidation_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
             raise PaymentConflict('Esta solicitud ya se usó para una liquidación.')
+        if db.execute('SELECT 1 FROM payer_agreement_request WHERE owner=? AND key=?',(owner,key)).fetchone():
+            raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
         if db.execute('SELECT 1 FROM payment_revision WHERE owner=? AND key=?',(owner,key)).fetchone():
             raise PaymentConflict('Esta solicitud ya se usó para otro cambio.')
         if db.execute('SELECT 1 FROM request WHERE owner=? AND key=?',(owner,key)).fetchone():
@@ -252,23 +285,52 @@ class App(BaseHTTPRequestHandler):
         elif path=='/api/payers':
             kind=choice(data.get('kind'),SOURCES[:2])
             name=label(data.get('name'))
-            days=int(data.get('days','30'))
+            raw_days=data.get('days')
+            if isinstance(raw_days,bool) or not re.fullmatch(r'[0-9]{1,3}',str(raw_days)):
+                raise ValueError('Ingresá un plazo entre 0 y 730 días.')
+            days=int(raw_days)
             if not 0<=days<=730:
                 raise ValueError('Ingresá un plazo entre 0 y 730 días.')
             terms=label(data.get('terms'),500) if data.get('terms') else ''
             db.execute('INSERT INTO payer(owner,kind,name,days,terms) VALUES(?,?,?,?,?)',(owner,kind,name,days,terms))
+        elif path=='/api/contacts':
+            save_contact(db,owner,{k:v for k,v in data.items() if k!='key'})
+        elif (contact_action := re.fullmatch(r'/api/contacts/([0-9]{1,15})/(edit|archive|restore|link|unlink)',path)):
+            ident,action=int(contact_action[1]),contact_action[2]
+            if action=='edit':
+                save_contact(db,owner,{k:v for k,v in data.items() if k!='key'},ident)
+            elif action in ('archive','restore'):
+                if set(data)-{'key'}:
+                    raise ValueError('Solicitud inválida.')
+                archive_contact(db,owner,ident,action=='archive')
+            else:
+                if set(data)-{'key','movement'} or type(data.get('movement')) is not int:
+                    raise ValueError('Elegí un movimiento válido.')
+                movement=data['movement']
+                if action=='link':
+                    get_contact(db,owner,ident)
+                    get_movement(db,owner,movement)
+                    assigned=db.execute('SELECT contact_id FROM administrative_contact_movement WHERE owner=? AND movement_id=?',
+                                        (owner,movement)).fetchone()
+                    if assigned and assigned['contact_id']!=ident:
+                        raise ValueError('Este ingreso ya está vinculado a otra ficha. Desvinculalo primero.')
+                    link_movement(db,owner,ident,movement)
+                else:
+                    unlink_movement(db,owner,ident,movement)
         elif path=='/api/profile':
             db.execute('UPDATE account SET name=? WHERE id=?',(label(data.get('name')),owner))
         else:
             raise LookupError('Página inexistente.')
         return {'ok':True},None
 
-def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None):
+def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None):
     argentina_timezone()
     initialize(database)
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
     server.demo_only=os.getenv('NAGORA_DEMO_ONLY')=='1'
+    # No provider/environment toggle: explicit injection is used only by simulated tests.
+    server.recovery_transport=recovery_transport
     server.secure=bool(cert) or os.getenv('RENDER')=='true'
     if cert:
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

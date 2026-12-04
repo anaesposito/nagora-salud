@@ -10,6 +10,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(translate('SELECT * FROM movement WHERE owner=?'),('SELECT * FROM movement WHERE owner=%s',False,False))
         self.assertEqual(translate('INSERT INTO movement(owner,amount) VALUES(?,?)'),('INSERT INTO movement(owner,amount) VALUES(%s,%s) RETURNING id',False,True))
         self.assertIn('ON CONFLICT(owner)',translate('INSERT OR REPLACE INTO recovery(owner,digest,expires) VALUES(?,?,?)')[0])
+        self.assertIn('payer IS NOT DISTINCT FROM CAST(%s AS BIGINT)',translate('SELECT id FROM movement WHERE payer IS ? AND (%s = 1 OR ? IS NULL)')[0])
+        self.assertIn('CAST(%s AS TEXT) IS NULL',translate('SELECT id FROM movement WHERE payer IS ? AND ? IS NULL')[0])
         with self.assertRaises(ValueError): translate('INSERT OR IGNORE INTO request VALUES(?,?)')
     def test_exact_row(self):
         row=Row(('id','cash'),(42,Decimal('9999999999999')))

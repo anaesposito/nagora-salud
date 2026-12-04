@@ -25,6 +25,9 @@ def translate(sql):
         return ('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', False, False)
     if sql.upper().startswith('INSERT OR REPLACE INTO RECOVERY('):
         sql = UPSERT_RECOVERY
+    if 'payer IS ?' in sql:
+        sql = sql.replace('payer IS ?', 'payer IS NOT DISTINCT FROM CAST(? AS BIGINT)')
+        sql = sql.replace('? IS NOT NULL','CAST(? AS TEXT) IS NOT NULL').replace('? IS NULL','CAST(? AS TEXT) IS NULL')
     if sql.startswith('INSERT INTO auth_attempt VALUES'):
         sql = sql.replace('attempts=attempts+1','attempts=auth_attempt.attempts+1')
     if 'INSERT OR ' in sql.upper():
@@ -84,7 +87,7 @@ class Connection:
         if re.match(r'^(INSERT|UPDATE|DELETE)\b', statement,re.I) and self.raw.info.transaction_status == 0:
             raise RuntimeError('QA writes require an explicit transaction')
         try:
-            cursor = self.raw.execute(statement, params)
+            cursor = self.raw.execute(statement, tuple(int(p) if type(p) is bool else p for p in params))
             if lock:
                 self.raw.execute('SELECT pg_advisory_xact_lock(%s)',(WRITE_LOCK,))
             return Cursor(cursor,identity)

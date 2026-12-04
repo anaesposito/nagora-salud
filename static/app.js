@@ -141,7 +141,7 @@ let allIncome=false;
 function incomePage(items,pending,totals) {
   const full=allIncome || Boolean(origin || status);
   return `<div class="income-screen">
-    <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1>Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
+    <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1 tabindex="-1">Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
     <div class="income-top">
       <article class="income-kpi mint">${icon('wallet')}<div><span>${state.month===state.today.slice(0,7)?'Cobrado este mes':'Cobrado en el mes elegido'}</span><strong>${pesos(totals.received)}</strong></div></article>
       <article class="income-kpi yellow">${icon('clock')}<div><span>Por cobrar</span><strong>${pesos(totals.pending)}</strong><small>${pending.length} ${pending.length===1?'cobro pendiente':'cobros pendientes'}</small></div></article>
@@ -555,7 +555,8 @@ document.addEventListener('submit',async event=>{
     }
     const month=form.dataset.endpoint==='movements'?data.day.slice(0,7):previous?.month;
     await refresh(month);
-    document.querySelector('main').focus();
+    const savedIncome = form.dataset.endpoint === 'movements' && data.kind === 'income';
+    document.querySelector(savedIncome ? 'main h1' : 'main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
   } catch(error) {
     errorBox.textContent=paymentMovement && error instanceof TypeError
@@ -573,4 +574,3 @@ document.addEventListener('submit',async event=>{
   finally { submit.disabled=false; }
 });
 api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
-

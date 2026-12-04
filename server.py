@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
 from domain import *
+from email_recovery import request_code, redeem_code
 from liquidations import save_liquidation, list_liquidations
 
 ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/liquidations.js':('liquidations.js','text/javascript'),'/style.css':('style.css','text/css')}
@@ -88,7 +89,8 @@ class App(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if not write and path=='/api/config':
-                self.respond(200,{'demoOnly':self.server.demo_only})
+                self.respond(200,{'demoOnly':self.server.demo_only,
+                                  'emailRecovery':not self.server.demo_only and self.server.recovery_transport is not None})
                 return
             if not write and path in ASSETS:
                 filename,mime = ASSETS[path]
@@ -109,7 +111,8 @@ class App(BaseHTTPRequestHandler):
                 data = json.loads(raw)
                 if not isinstance(data,dict):
                     raise ValueError('Solicitud inválida.')
-                if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo'):
+                if path in ('/api/login', '/api/register', '/api/reset', '/api/recovery', '/api/demo',
+                            '/api/recovery/email/request', '/api/recovery/email/reset'):
                     if not allow_auth(self.server.database, self.client_address[0], data.get('email')):
                         self.respond(429, {'error':'Hubo muchos intentos. Esperá 15 minutos y volvé a intentar.'})
                         return
@@ -147,6 +150,13 @@ class App(BaseHTTPRequestHandler):
             account = None
         if write and self.server.demo_only and path in ('/api/register','/api/login','/api/reset'):
             raise LookupError('Esta versión está habilitada para probar con datos de ejemplo.')
+        if write and path in ('/api/recovery/email/request', '/api/recovery/email/reset'):
+            if self.server.demo_only or self.server.recovery_transport is None:
+                raise LookupError('La recuperación por correo todavía no está disponible.')
+            if path.endswith('/request'):
+                return request_code(db,data.get('email'),self.server.recovery_transport),None
+            result=redeem_code(db,data.get('email'),data.get('code'),data.get('password'),encode_password)
+            return result,self.cookie('',0)
         if write and path=='/api/reset':
             email=label(data.get('email'),254).lower()
             code=label(data.get('code'),64)
@@ -158,6 +168,7 @@ class App(BaseHTTPRequestHandler):
             db.execute('UPDATE account SET secret=? WHERE id=?',(encode_password(new_secret),recovery['id']))
             db.execute('DELETE FROM session WHERE owner=?',(recovery['id'],))
             db.execute('DELETE FROM recovery WHERE owner=?',(recovery['id'],))
+            db.execute('DELETE FROM email_recovery WHERE owner=?',(recovery['id'],))
             return {'ok':True},self.cookie('',0)
         if write and path in ('/api/register','/api/login','/api/demo'):
             if path=='/api/demo':
@@ -263,12 +274,14 @@ class App(BaseHTTPRequestHandler):
             raise LookupError('Página inexistente.')
         return {'ok':True},None
 
-def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None):
+def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_transport=None):
     argentina_timezone()
     initialize(database)
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
     server.demo_only=os.getenv('NAGORA_DEMO_ONLY')=='1'
+    # No provider/environment toggle: explicit injection is used only by simulated tests.
+    server.recovery_transport=recovery_transport
     server.secure=bool(cert) or os.getenv('RENDER')=='true'
     if cert:
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -28,15 +28,20 @@ async def main():
                     await page.goto(server.origin, wait_until='networkidle')
                     await page.locator('[data-action="register"]').click()
                     await page.locator('form input[name="name"]').fill('Cuenta de prueba')
-                    await page.locator('form input[name="email"]').fill(email)
-                    await page.locator('form input[name="password"]').fill(old_password)
-                    await page.locator('form button.primary').click()
+                    await page.locator('.auth form input[name="email"]').fill(email)
+                    await page.locator('.auth form input[name="password"]').fill(old_password)
+                    await page.locator('.auth form button.primary').click()
                     await page.locator('nav').wait_for()
                     await page.evaluate("""async () => {
                       const response = await fetch('/api/logout', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
                       if (!response.ok) throw Error('No cerró la sesión de prueba');
                     }""")
                     await page.reload(wait_until='networkidle')
+                    await page.locator('[data-action="reset"]').click()
+                    await page.locator('dialog input[name="email"]').fill(email)
+                    await page.keyboard.press('Escape')
+                    await page.locator('dialog').wait_for(state='hidden')
+                    await expect(page.locator('dialog input')).to_have_count(0)
                     await page.locator('[data-action="reset"]').click()
                     await page.locator('dialog input[name="email"]').fill(email)
                     assert await page.locator('dialog button.primary').count() == 1
@@ -59,9 +64,10 @@ async def main():
                     await page.locator('dialog input[name="code"]').fill(code)
                     await page.locator('dialog button.primary').click()
                     await page.locator('dialog').wait_for(state='hidden')
-                    await page.locator('form input[name="email"]').fill(email)
-                    await page.locator('form input[name="password"]').fill(new_password)
-                    await page.locator('form button.primary').click()
+                    assert await page.locator('dialog input').count() == 0
+                    await page.locator('.auth form input[name="email"]').fill(email)
+                    await page.locator('.auth form input[name="password"]').fill(new_password)
+                    await page.locator('.auth form button.primary').click()
                     await page.locator('nav').wait_for()
                     print(f'PASS email recovery, invalid code, updated sign-in at {width}px')
                     await page.close()

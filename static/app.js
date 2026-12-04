@@ -280,7 +280,12 @@ function redeemEmailRecovery(email,message) {
 const SpeechInput = window.SpeechRecognition || window.webkitSpeechRecognition;
 let stopDictation;
 dialog.addEventListener('close', () => {
-  if (!dialog.open) stopDictation?.();
+  if (dialog.open) return;
+  stopDictation?.();
+  // A dismissed recovery dialog must not retain e-mail, codes or passwords in the DOM.
+  if (dialog.querySelector('form[data-endpoint="reset"],form[data-endpoint="recovery"],form[data-endpoint^="recovery/email/"],input[name="recovery-code"]')) {
+    dialog.replaceChildren();
+  }
 });
 
 function voicePanel(kind) {
@@ -571,8 +576,10 @@ document.addEventListener('submit',async event=>{
     }
     if(form.dataset.endpoint==='reset'||form.dataset.endpoint==='recovery/email/reset') {
       dialog.close();
+      dialog.replaceChildren();
       state=null;
       auth();
+      layout.querySelector('form input[name="email"]')?.focus();
       notify('Contraseña actualizada. Ya podés ingresar.');
       return;
     }

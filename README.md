@@ -14,7 +14,13 @@ Es momento de gestionar.
 
 1. Descomprimí el ZIP y abrí una terminal dentro de la carpeta `nagora-salud`.
 2. Ejecutá `python server.py` con Python 3.11 o posterior y datos de zona horaria de IANA disponibles.
-3. Abrí http://127.0.0.1:8000 y elegí **Probar con datos de ejemplo** o **Crear cuenta**.
+3. Abrí http://127.0.0.1:8000 y elegí **Probar con datos de ejemplo**.
+
+**Gate #37:** el arranque es demo-only por defecto, incluso si falta o es inválido
+`NAGORA_DEMO_ONLY`. Sólo la prueba aislada en loopback explícito
+(`NAGORA_DEMO_ONLY=0`, host 127.0.0.1, origen local exacto) permite altas ficticias.
+Render, otros hosts y orígenes públicos quedan demo-only aunque se configure 0.
+No exponer el modo QA mediante túneles o proxies. Esto no habilita cuentas reales.
 
 La aplicación se ejecuta en loopback y crea `nagora.sqlite3` en el directorio de trabajo. Podés elegir el archivo con `NAGORA_DB` y el puerto con `NAGORA_PORT`. Para TLS local usá `NAGORA_CERT` y `NAGORA_KEY` y abrí la dirección HTTPS impresa por el servidor. `NAGORA_ORIGIN` permite indicar el origen exacto si configurás un acceso distinto. No requiere instalación de paquetes externos.
 

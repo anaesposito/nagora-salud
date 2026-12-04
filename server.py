@@ -334,7 +334,6 @@ def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_
     initialize(database)
     server=ThreadingHTTPServer((host,port),App)
     server.database=database
-    server.demo_only=os.getenv('NAGORA_DEMO_ONLY')=='1'
     # No provider/environment toggle: explicit injection is used only by simulated tests.
     server.recovery_transport=recovery_transport
     server.secure=bool(cert) or os.getenv('RENDER')=='true'
@@ -344,6 +343,15 @@ def make_server(database,host='127.0.0.1',port=8000,cert=None,key=None,recovery_
         server.socket=context.wrap_socket(server.socket,server_side=True)
     scheme='https' if cert else 'http'
     server.origin=os.getenv('NAGORA_ORIGIN') or os.getenv('RENDER_EXTERNAL_URL') or f'{scheme}://{host}:{server.server_port}'
+    # Non-demo mode is available only in explicit, isolated loopback QA.
+    # Public or misconfigured deployment must fail closed until #37 approval.
+    server.demo_only = not (
+        host == '127.0.0.1'
+        and os.getenv('NAGORA_DEMO_ONLY') == '0'
+        and os.getenv('RENDER') != 'true'
+        and not os.getenv('RENDER_EXTERNAL_URL')
+        and server.origin == f'{scheme}://127.0.0.1:{server.server_port}'
+    )
     return server
 
 if __name__=='__main__':

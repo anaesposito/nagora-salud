@@ -49,6 +49,8 @@ jobs:
         run: python tests/payment_revision_browser.py
       - name: Manual multi-prestation liquidations
         run: python tests/liquidation_browser.py
+      - name: Native browser zoom at 200 percent
+        run: python tests/native_zoom.py
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4

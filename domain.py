@@ -250,6 +250,29 @@ def snapshot(db, owner, month):
     totals['net'] = totals['received'] - totals['spent']
     return records, totals
 
+def closing_projection(records, totals, month, cutoff):
+    if month != cutoff[:7]:
+        return None
+
+    income = expense = undated = overdue = 0
+    for record in records:
+        if record['void'] or not record['balance']:
+            continue
+        due = record['due']
+        if not due:
+            undated += 1
+        elif due < cutoff:
+            overdue += 1
+        elif due.startswith(month):
+            if record['kind'] == 'income':
+                income += record['balance']
+            else:
+                expense += record['balance']
+
+    estimate = None if undated or overdue else totals['net'] + income - expense
+    return dict(income=income, expense=expense, undated=undated, overdue=overdue, estimate=estimate)
+
+
 def seed(db, owner):
     now = today().isoformat()
     for kind, name in [('Obra social','Obra Social Ejemplo'),('Prepaga','Prepaga Ejemplo')]:
@@ -265,7 +288,7 @@ def seed(db, owner):
         ('expense','Impuestos','Próximo vencimiento',110000,0),
     ]
     for kind,source,concept,amount,cash in examples:
-        due = (today().fromordinal(today().toordinal()+5)).isoformat() if not cash else None
+        due = (today().fromordinal(today().toordinal()+5)).isoformat() if cash < amount else None
         ident=save_movement(db,owner,dict(kind=kind,source=source,concept=concept,amount=str(amount),day=now,due=due,payer=entities.get(source)))
         if cash:
             settle(db,owner,get_movement(db,owner,ident),cash*100,now,'Pago')

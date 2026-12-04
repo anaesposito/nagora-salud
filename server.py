@@ -186,15 +186,17 @@ class App(BaseHTTPRequestHandler):
             db.execute('DELETE FROM session WHERE token=?',(token_hash,))
             return {'ok':True},self.cookie('',0)
         if not write and path=='/api/state':
-            month=query.get('month',[today().isoformat()[:7]])[0]
+            cutoff = today().isoformat()
+            month=query.get('month',[cutoff[:7]])[0]
             day(month+'-01')
             repeat_expenses(db,owner)
             records,totals=snapshot(db,owner,month)
             return dict(profile=dict(name=account['name'],demo=bool(account['demo'])),records=records,totals=totals,
+                        projection=closing_projection(records,totals,month,cutoff),
                         liquidations=list_liquidations(db,owner),
                         payers=[dict(r) for r in db.execute('SELECT * FROM payer WHERE owner=? ORDER BY name',(owner,))],
                         reminders=[dict(r) for r in db.execute('SELECT * FROM reminder WHERE owner=? AND done=0 ORDER BY day',(owner,))],
-                        today=today().isoformat(),month=month),None
+                        today=cutoff,month=month),None
         if not write:
             raise LookupError('Página inexistente.')
         if path=='/api/recovery':

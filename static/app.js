@@ -162,6 +162,19 @@ function incomePage(items,pending,totals) {
       ${period()}${select('Estado','filter-state',[['','Todos'],'Por cobrar','Cobrado','Parcialmente cobrado','Cerrado con ajuste','Anulado'],status)}
     </section></div></div>`;
 }
+function projectionDetail(projection, totals) {
+  if (!projection) return '';
+  const {income, expense, undated, overdue, estimate} = projection;
+  return `<details class="panel closing-projection"><summary>Estimación al cierre del mes</summary>
+    <p>Si los cobros y los pagos con vencimiento confirmado se cumplen, así quedaría tu caja al cierre.</p>
+    <ul><li>Cobrado este mes: ${pesos(totals.received)}</li><li>Pagado este mes: ${pesos(totals.spent)}</li>
+      <li>Por cobrar hasta fin de mes: ${pesos(income)}</li><li>Por pagar hasta fin de mes: ${pesos(expense)}</li></ul>
+    ${estimate === null ? `<strong>Proyección incompleta</strong>
+      ${undated ? `<p>Movimientos pendientes sin fecha de vencimiento: ${undated}.</p>` : ''}
+      ${overdue ? `<p>Vencimientos pasados que necesitan una nueva fecha confirmada: ${overdue}.</p>` : ''}`
+      : `<strong>Caja estimada al cierre: ${pesos(estimate)}</strong>`}
+    <p>El saldo bancario puede ser distinto.</p></details>`;
+}
 function renderPage() {
   const {totals,records,payers,profile} = state;
   const pending = records.filter(r=>r.kind==='income' && !r.void && r.balance);
@@ -179,6 +192,7 @@ function renderPage() {
         <p class="home-explainer">El último importe es lo que cobraste menos lo que pagaste en el mes. <strong>No es una proyección al cierre.</strong> Lo pendiente incluye cobros de otros meses.</p>
         <div class="home-primary">${button('income','Registrar ingreso',true)}</div>
       </section>
+      ${projectionDetail(state.projection, totals)}
       <section class="panel home-next"><h2>¿Qué podés hacer ahora?</h2>
         <p>${pending.length?'Tenés '+pendingLabel+'.':'No tenés cobros pendientes registrados.'}</p>
         ${pending.length?button('page:Pendientes','Revisar cobros pendientes'):''}

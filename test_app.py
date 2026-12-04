@@ -63,7 +63,10 @@ class NagoraTests(unittest.TestCase):
     def test_demo_and_empty_account(self):
         self.assertEqual(self.state()['totals']['received'],0)
         self.client.call('/api/demo',{})
-        totals=self.state()['totals']
+        snapshot=self.state()
+        totals=snapshot['totals']
+        self.assertEqual(snapshot['projection']['undated'], 0)
+        self.assertIsNotNone(snapshot['projection']['estimate'])
         self.assertEqual((totals['received'],totals['pending'],totals['spent'],totals['net']),
                          (245000000,78000000,92000000,153000000))
 

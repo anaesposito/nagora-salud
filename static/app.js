@@ -140,7 +140,7 @@ function commitments() {
 let allIncome=false;
 function incomePage(items,pending,totals,hasMonthIncome) {
   const full=allIncome || Boolean(origin || status);
-  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p>';
+  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p><p>Usá «Registrar ingreso» para empezar.</p>';
   return `<div class="income-screen">
     <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1 tabindex="-1">Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
     <div class="income-top">
@@ -172,7 +172,7 @@ function projectionDetail(projection, totals) {
       <li>Por cobrar hasta fin de mes: ${pesos(income)}</li><li>Por pagar hasta fin de mes: ${pesos(expense)}</li></ul>
     ${estimate === null ? `<strong>Proyección incompleta</strong>
       ${undated ? `<p>Movimientos pendientes sin fecha de vencimiento: ${undated}.</p>` : ''}
-      ${overdue ? `<p>Vencimientos pasados que necesitan una nueva fecha confirmada: ${overdue}.</p>` : ''}`
+      ${overdue ? `<p>Vencimientos pasados que necesitan una nueva fecha confirmada: ${overdue}.</p>` : ''}<p>Revisá las fechas estimadas de los ingresos y gastos pendientes.</p>`
       : `<strong>Caja estimada al cierre: ${pesos(estimate)}</strong>`}
     <p>El saldo bancario puede ser distinto.</p></details>`;
 }
@@ -214,7 +214,7 @@ function renderPage() {
       `<div class="toolbar">${period()}${income?select('Origen','filter-source',[['','Todos'],...sources],origin)+select('Estado','filter-state',[['','Todos'],'Por cobrar','Cobrado','Parcialmente cobrado','Cerrado con ajuste','Anulado'],status):''}</div>
       <div class="cards">${card(income?'Cobrado en el mes':'Pagado en el mes',income?totals.received:totals.spent,'mint')}
       ${income?card('Pendiente de todos los meses',totals.pending,'yellow'):''}</div>
-      <section class="panel"><h2>Movimientos</h2>${items.map(r=>entry(r)).join('')||empty}</section>`;
+      <section class="panel"><h2>Movimientos</h2>${items.map(r=>entry(r)).join('')||'<p>'+empty+'</p><p>Usá «Registrar gasto» para empezar.</p>'}</section>`;
   }
   if(page==='Pendientes') return heading('Dinero que me deben','Tenés '+pending.length+' cobros pendientes.') +
     `<div class="cards">${card('Total pendiente',totals.pending,'yellow')}</div><section class="panel"><h2>Por cobrar</h2>${pending.map(r=>entry(r,'pending')).join('')||'Estás al día con tus cobros.'}</section>`;
@@ -361,7 +361,6 @@ function movementForm(kind,source,record) {
     ${income?`<input type="hidden" name="source" value="${esc(source)}"><p class="badge">${esc(source)}</p>`:
       select('Categoría','source',categories,record?.source||'Otros')}
     ${entity?`${entities.length>5?field('Buscar entidad','payer-search','','search',false):''}${select('¿Cuál?','payer',entities.map(p=>[p.id,p.name]),record?.payer)}`:''}
-    ${record?'':voicePanel(kind)}
     ${field(income?'Concepto o prestación':'¿En qué gastaste?','concept',record?.concept)}
     ${field('Monto en pesos','amount',record?amountInput(record.amount):'')}
     ${field(entity?'Fecha de prestación o liquidación':'Fecha del movimiento','day',record?.day||state.today,'date')}
@@ -383,7 +382,6 @@ function registerIncome(source='',draft={}) {
   const fields=entity&&!entities.length ? `<p>Agregá una entidad para registrar sus ingresos.</p>${button('payer','Agregar entidad',true)}` :
     `<form data-endpoint="movements"><input name="kind" type="hidden" value="income"><input name="source" type="hidden" value="${esc(source)}">
       ${entity?select('¿Cuál?','payer',entities.map(p=>[p.id,p.name]),draft.source===source?draft.payer:null):''}
-      ${voicePanel('income')}
       <div class="form-grid">
         ${field('Concepto o prestación','concept',draft.concept)}
         ${field('Monto en pesos','amount',draft.amount)}

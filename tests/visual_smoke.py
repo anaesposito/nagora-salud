@@ -16,6 +16,66 @@ async def audit_accessibility(page, name):
         (OUT / f'accessibility-{name}.json').write_text(json.dumps(audit, ensure_ascii=False), encoding='utf-8')
         assert not audit['violations'], [(v['id'], v['help']) for v in audit['violations']]
 
+async def first_use(browser):
+    page=await browser.new_page(viewport={'width':390,'height':844})
+    async def state(): return await page.evaluate("async()=>await(await fetch('/api/state')).json()")
+    await page.goto(BASE)
+    await page.get_by_role('button',name='Entrar a la demo').click()
+    primary=page.locator('.home-overview button.primary')
+    await expect(primary).to_be_visible()
+    assert await page.evaluate('scrollY')==0
+    b=await primary.bounding_box(); assert b['y']+b['height']<=844
+    initial=await state()
+    await primary.click()
+    await page.locator('[data-action="source:2"]').click()
+    form=page.locator('dialog form')
+    await expect(page.get_by_text('Cargar con voz',exact=True)).to_have_count(0)
+    await form.locator('[name="concept"]').fill('QA recorrido único')
+    await form.locator('[name="amount"]').fill('12000')
+    await form.locator('[name="paid"][value="off"]').check()
+    await form.locator('details summary').click()
+    await form.locator('[name="due"]').fill(initial['records'][0]['day'])
+    await form.get_by_role('button',name='Guardar ingreso').click()
+    await expect(page.get_by_text('QA recorrido único',exact=True).first).to_be_visible()
+    s=await state(); row=next(x for x in s['records'] if x['concept']=='QA recorrido único'); ident=row['id']
+    assert (row['cash'],row['balance'])==(0,1200000)
+    await page.locator(f'[data-action="show:{ident}"]').click()
+    modal=page.get_by_role('dialog')
+    await modal.get_by_role('button',name='Registrar cobro').click()
+    await modal.locator('[name="amount"]').fill('4000')
+    await modal.get_by_role('button',name='Guardar',exact=True).click()
+    await expect(modal).not_to_be_visible()
+    await expect(page.get_by_text('QA recorrido único', exact=True).first).to_be_visible()
+    s=await state(); row=next(x for x in s['records'] if x['id']==ident); assert (row['cash'],row['balance'])==(400000,800000)
+    await page.locator(f'[data-action="show:{ident}"]').click()
+    await modal.get_by_role('button',name='Modificar cobro').click()
+    await modal.get_by_label('Monto en pesos').fill('3500')
+    await modal.get_by_label('Motivo').fill('Corrección ficticia')
+    await modal.get_by_role('button',name='Guardar corrección').click()
+    await expect(modal.get_by_role('status')).to_have_text('Cobro corregido.')
+    await page.locator('dialog [data-action="close"]').click()
+    await page.locator('[data-action="page:Inicio"]').first.click()
+    await page.locator('.home-next details summary').click()
+    await page.locator('[data-action="expense"]').first.click()
+    form=page.locator('dialog form')
+    await form.locator('[name="concept"]').fill('QA gasto único')
+    await form.locator('[name="amount"]').fill('1000')
+    await form.locator('[name="paid"]').check()
+    await form.get_by_role('button',name='Guardar gasto').click()
+    await expect(page.get_by_text('QA gasto único',exact=True).first).to_be_visible()
+    before=await state()
+    await page.reload()
+    await expect(page.locator('.home-overview')).to_be_visible()
+    await page.screenshot(path=str(OUT / 'first-use-mobile-reload.png'), full_page=True)
+    after=await state()
+    assert before==after
+    assert len(after['records'])==len(initial['records'])+2
+    assert after['totals']['net']-initial['totals']['net']==250000
+    assert after['totals']['pending']-initial['totals']['pending']==850000
+    assert after['projection']['estimate']-initial['projection']['estimate']==1100000
+    await page.close()
+    print('PASS mobile: one pending, partial collection, correction, expense, reload; deltas cash 2500, pending 8500, estimate 11000')
+
 async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
@@ -203,6 +263,7 @@ async def main():
         await expect(clear_filters).to_have_count(0)
         print('PASS filtered income empty state and clear filters without changing month')
 
+        await first_use(browser)
         await browser.close()
 
 if __name__ == "__main__":

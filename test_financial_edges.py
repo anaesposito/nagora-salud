@@ -103,3 +103,20 @@ class FinancialEdges(unittest.TestCase):
                           due='2026-11-22', recurrence=True, paid=True, paid_day='2026-11-22')
             projection = self.client.call('/api/state?month=2026-12')['projection']
             self.assertEqual(projection, dict(income=0, expense=700001, undated=0, overdue=0, estimate=-700001))
+
+    def test_pilot_exact_cash_pending_and_estimate(self):
+        with patch('server.today', return_value=date(2026, 12, 15)), patch('domain.today', return_value=date(2026, 12, 15)):
+            income = self.movement(day='2026-12-15', amount='11000', due='2026-12-31')
+            self.client.call(f'/api/movements/{income}/settle', dict(amount='2500', day='2026-12-15', reason='Pago'))
+            def verify(cash, pending, estimate):
+                snapshot = self.client.call('/api/state?month=2026-12')
+                self.assertEqual((snapshot['totals']['net'], snapshot['totals']['pending'],
+                                  snapshot['projection']['estimate']), (cash, pending, estimate))
+                return snapshot
+            snapshot = verify(250000, 850000, 1100000)
+            payment = next(r for r in snapshot['records'] if r['id'] == income)['settlements'][0]['id']
+            self.client.call(f'/api/movements/{income}/payments/{payment}/correct',
+                             dict(version=0, note='Corrección ficticia', amount='3000', day='2026-12-15'))
+            verify(300000, 800000, 1100000)
+            self.movement(day='2026-12-15', paid_day='2026-12-15', kind='expense', source='Otros', amount='500', paid=True)
+            verify(250000, 800000, 1050000)

@@ -142,6 +142,9 @@ class App(BaseHTTPRequestHandler):
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         account = db.execute('SELECT a.* FROM account a JOIN session s ON a.id=s.owner WHERE s.token=? AND s.expires>?',
                              (token_hash,int(time.time()))).fetchone()
+        # Demo-only mode must also reject sessions issued before it was enabled.
+        if account and self.server.demo_only and not account['demo']:
+            account = None
         if write and self.server.demo_only and path in ('/api/register','/api/login','/api/reset'):
             raise LookupError('Esta versión está habilitada para probar con datos de ejemplo.')
         if write and path=='/api/reset':

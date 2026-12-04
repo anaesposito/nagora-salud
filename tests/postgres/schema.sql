@@ -8,6 +8,10 @@ BEGIN
  END IF;
  INSERT INTO account(email,name,secret) VALUES ('a@example.invalid','A','synthetic') RETURNING id INTO a;
  INSERT INTO account(email,name,secret) VALUES ('b@example.invalid','B','synthetic') RETURNING id INTO b;
+ INSERT INTO recovery(owner,digest) VALUES(a,'synthetic');
+ IF (SELECT expires FROM recovery WHERE owner=a) <> 0 THEN RAISE EXCEPTION 'recovery expires default'; END IF;
+ UPDATE recovery SET expires=9999999999 WHERE owner=a;
+ IF (SELECT expires FROM recovery WHERE owner=a) <> 9999999999 THEN RAISE EXCEPTION 'recovery expires epoch'; END IF;
  INSERT INTO payer(owner,name,kind,days,terms) VALUES(a,'Ficticio','insurance',30,'') RETURNING id INTO p;
  INSERT INTO movement(owner,kind,source,concept,amount,day,payer) VALUES(a,'income','insurance','Ficticio',1100000,'2026-12-04',p) RETURNING id INTO m;
  INSERT INTO movement(owner,kind,source,concept,amount,day) VALUES(a,'expense','expense','Ficticio gasto',1,'2026-12-04') RETURNING id INTO exp;

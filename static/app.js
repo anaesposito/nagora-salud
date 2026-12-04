@@ -506,7 +506,12 @@ document.addEventListener('click',async event=>{
   target.disabled=true;
   try { await action(target.dataset.action); }
   catch(error) { notify(error.message); }
-  finally { target.disabled=false; }
+  finally {
+    target.disabled=false;
+    if (target.dataset.action === 'refresh-income' && target.isConnected && document.activeElement === document.body) {
+      target.focus();
+    }
+  }
 });
 document.addEventListener('input',event=>{
   if(event.target.name!=='payer-search') return;

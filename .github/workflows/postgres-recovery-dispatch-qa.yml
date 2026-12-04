@@ -1,0 +1,36 @@
+name: PostgreSQL recovery dispatch QA (memory only)
+on:
+  push:
+    branches: [experiment/postgres-recovery-dispatch-qa-20261204, qa/postgres-consolidated-20261204, qa/postgres-operational-controls-20261204]
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: nagora_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qa -d nagora_qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NAGORA_QA_POSTGRES_DSN: postgresql://qa:synthetic-only@127.0.0.1:5432/nagora_qa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt "psycopg[binary]==3.2.9"
+      - name: Existing SQLite prototype and recovery regressions
+        run: python -m unittest -v test_recovery_dispatch_qa test_email_recovery test_email_recovery_http
+      - name: PostgreSQL dispatch synthetic proof
+        run: python -m qa.postgres_recovery_dispatch

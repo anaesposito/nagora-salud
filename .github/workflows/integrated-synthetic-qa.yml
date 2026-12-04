@@ -1,0 +1,37 @@
+name: Integrated synthetic QA — Nagora Salud
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  integrated-browser:
+    if: github.head_ref == 'qa/cuentas-reales-sinteticas-diciembre-2026' || github.head_ref == 'qa/postgres-release-readiness-20261204'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install tests
+        run: |
+          pip install -r requirements.txt playwright==1.58.0
+          python -m playwright install --with-deps chromium
+      - name: Contacts on disposable demo
+        run: NAGORA_QA_SCRIPT=tests/contact_browser.py python tests/run_visual_local.py
+      - name: Payer agreements on disposable demo
+        run: NAGORA_QA_SCRIPT=tests/payer_agreement_browser.py python tests/run_visual_local.py
+      - name: CSV on disposable local accounts
+        run: NAGORA_QA_DEMO_ONLY=0 NAGORA_QA_SCRIPT=tests/csv_browser.py python tests/run_visual_local.py
+      - name: Email recovery with memory transport
+        run: python tests/email_recovery_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-integrated-browser-evidence
+          path: artifacts/
+          if-no-files-found: warn

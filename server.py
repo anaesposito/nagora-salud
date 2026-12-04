@@ -56,7 +56,13 @@ def valid_password(value, stored):
 class App(BaseHTTPRequestHandler):
     def log_request(self, code='-', size='-'):
         # Do not record query strings, account identifiers, cookies or bodies.
-        self.log_message('request %s %s', self.command, code)
+        method = self.command if self.command in ('GET', 'POST') else 'OTHER'
+        self.log_message('request %s %s', method, code)
+
+    def send_error(self, code, message=None, explain=None):
+        # The stdlib includes attacker-controlled method/version/header fragments
+        # in protocol errors. Use only its fixed status text, in logs and replies.
+        super().send_error(code)
 
     def respond(self, status, payload, mime='application/json', cookie=None):
         body = json.dumps(payload, ensure_ascii=False).encode() if mime=='application/json' else payload

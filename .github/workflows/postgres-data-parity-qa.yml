@@ -1,0 +1,47 @@
+name: PostgreSQL synthetic full data parity QA
+on:
+  pull_request:
+    branches: [feat/postgres-schema-parity-20261204]
+permissions:
+  contents: read
+jobs:
+  data-parity:
+    if: github.head_ref == 'feat/postgres-data-parity-fixtures-20261204'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate fictional fixture and local oracle checks
+        run: |
+          python -m unittest test_postgres_parity_fixture -v
+          python -m experiments.postgres_parity.verify
+      - name: Start isolated PostgreSQL and load schema
+        run: |
+          set -euo pipefail
+          container=nagora-parity-qa-${GITHUB_RUN_ID}
+          docker run -d --name "$container" --label nagora.synthetic-parity=true --network none \
+            -e POSTGRES_DB=nagora_parity_qa -e POSTGRES_PASSWORD=fixture-local-only postgres:16-bookworm
+          for i in $(seq 1 60); do
+            if docker logs "$container" 2>&1 | grep -q 'PostgreSQL init process complete; ready for start up.' && \
+               docker exec "$container" pg_isready -U postgres -d nagora_parity_qa >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d nagora_parity_qa < migrations_postgres/001_schema.sql
+      - name: Verify SQLite to PostgreSQL exact parity
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/postgres-parity
+          python -m experiments.postgres_parity.verify --container "nagora-parity-qa-${GITHUB_RUN_ID}" | tee artifacts/postgres-parity/summary.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: postgres-synthetic-parity-summary
+          path: artifacts/postgres-parity/summary.json
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -fv "nagora-parity-qa-${GITHUB_RUN_ID}" || true

@@ -12,6 +12,7 @@ BASE = os.getenv('NAGORA_TEST_URL', 'http://127.0.0.1:8000')
 OUT = Path(os.getenv('NAGORA_READER_OUT', 'artifacts/reader-qa'))
 OUT.mkdir(parents=True, exist_ok=True)
 HEADFUL = os.getenv('NAGORA_READER_HEADFUL') == '1'
+OS_KEYS = os.getenv('NAGORA_READER_OS_KEYS') == '1'
 
 
 def value(node, key):
@@ -35,19 +36,36 @@ async def ax_dump(cdp, name):
     return nodes
 
 
+async def xdo(*args):
+    process=await asyncio.create_subprocess_exec('xdotool',*args,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.STDOUT)
+    output=await asyncio.wait_for(process.communicate(), timeout=8)
+    assert process.returncode==0,output[0].decode(errors='replace')
+
+async def press(page,key):
+    if OS_KEYS:
+        await xdo('key','--clearmodifiers',{'Control+a':'ctrl+a','ArrowRight':'Right','Escape':'Escape','Enter':'Return'}.get(key,key))
+    else:
+        await page.keyboard.press(key)
+
+async def type_text(page,text):
+    if OS_KEYS:
+        await xdo('type','--clearmodifiers',text)
+    else:
+        await page.keyboard.type(text)
+
 async def tab_to(page, locator, limit=55):
     for _ in range(limit):
         if await locator.evaluate('e => e === document.activeElement'):
             return
-        await page.keyboard.press('Tab')
+        await press(page,'Tab')
         if HEADFUL:
-            await asyncio.sleep(.12)
+            await asyncio.sleep(.35)
     raise AssertionError(f'Could not keyboard-focus {locator}')
 
 
 async def activate(page, locator):
     await tab_to(page,locator)
-    await page.keyboard.press('Enter')
+    await press(page,'Enter')
     if HEADFUL:
         await asyncio.sleep(.8)
 
@@ -59,6 +77,10 @@ async def main():
         cdp=await page.context.new_cdp_session(page)
         await cdp.send('Accessibility.enable')
         await page.goto(BASE)
+        if OS_KEYS:
+            await page.bring_to_front()
+            await xdo('search','--onlyvisible','--name','Nagora Salud','windowactivate','--sync')
+            await asyncio.sleep(2)
         demo=page.get_by_role('button',name='Entrar a la demo',exact=True)
         await activate(page,demo)
         await expect(page.locator('.home-overview')).to_be_visible()
@@ -87,14 +109,14 @@ async def main():
         concept=modal.get_by_role('textbox',name='Concepto o prestación')
         amount=modal.get_by_role('textbox',name='Monto en pesos')
         await tab_to(page,concept)
-        if HEADFUL: await asyncio.sleep(.8)
-        await page.keyboard.type('QA accesibilidad alfa')
+        if HEADFUL: await asyncio.sleep(1.5)
+        await type_text(page,'QA accesibilidad alfa')
         await tab_to(page,amount)
-        if HEADFUL: await asyncio.sleep(.8)
+        if HEADFUL: await asyncio.sleep(1.5)
         # Invalid numeric value passes required checks but triggers server message.
-        await page.keyboard.type('0')
+        await type_text(page,'0')
         await tab_to(page,modal.get_by_role('radio',name='Cobrado'))
-        await page.keyboard.press('ArrowRight')
+        await press(page,'ArrowRight')
         await expect(modal.get_by_role('radio',name='Por cobrar')).to_be_checked()
         nodes=await ax_dump(cdp,'04-radio-changed')
         assert props(by_name(nodes,'radio','Por cobrar')).get('checked') in (True,'true')
@@ -110,8 +132,8 @@ async def main():
         message=await error.inner_text()
         assert any(value(n,'role')=='StaticText' and value(n,'name')==message for n in nodes)
         await tab_to(page,amount)
-        await page.keyboard.press('Control+a')
-        await page.keyboard.type('12340')
+        await press(page,'Control+a')
+        await type_text(page,'12340')
         await activate(page,submit)
         heading=page.get_by_role('heading',name='Ingresos y honorarios',exact=True)
         await expect(heading).to_be_focused()
@@ -126,7 +148,7 @@ async def main():
         await expect(page.get_by_role('dialog')).to_be_visible()
         nodes=await ax_dump(cdp,'07-movement-detail')
         by_name(nodes,'button','Registrar cobro')
-        await page.keyboard.press('Escape')
+        await press(page,'Escape')
         await expect(page.get_by_role('dialog')).not_to_be_visible()
         print('PASS accessibility tree: role/name/pressed/checked; keyboard create/error/retry; assertive alert, polite status, focused heading and detail, Escape')
         # Real screen reader script can verify AT-SPI app presence while browser is alive.

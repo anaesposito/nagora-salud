@@ -1,0 +1,82 @@
+name: Orca reader retry — isolated #12
+on:
+  push:
+    branches: [qa/issue-12-orca-retry]
+permissions:
+  contents: read
+jobs:
+  orca-reader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt playwright==1.58.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install actual assistive stack
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends orca xvfb xauth dbus-x11 at-spi2-core python3-pyatspi speech-dispatcher-espeak-ng pulseaudio pulseaudio-utils openbox xdotool
+      - name: Actual Orca with window manager, native keyboard and null audio sink
+        run: |
+          mkdir -p artifacts/reader-qa
+          dbus-run-session -- xvfb-run -a bash -e -c '
+            export NO_AT_BRIDGE=0
+            export GTK_MODULES=atk-bridge
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            gsettings set org.gnome.desktop.interface toolkit-accessibility true
+            openbox >artifacts/reader-qa/window-manager.log 2>&1 &
+            wm=$!
+            pulseaudio --start --exit-idle-time=-1 --log-target=stderr
+            pactl load-module module-null-sink sink_name=nagora_qa
+            pactl set-default-sink nagora_qa
+            mkdir -p ~/.config/speech-dispatcher
+            cp /etc/speech-dispatcher/speechd.conf ~/.config/speech-dispatcher/speechd.conf
+            sed -i -E "/^[[:space:]#]*AudioOutputMethod[[:space:]]/d" ~/.config/speech-dispatcher/speechd.conf
+            echo "AudioOutputMethod \"pulse\"" >>~/.config/speech-dispatcher/speechd.conf
+            speech-dispatcher --spawn
+            timeout 15 spd-say -w "Calibracion de voz sintetica"
+            echo "Speech Dispatcher calibration command completed"
+            orca --version | tee artifacts/reader-qa/orca-version.txt
+            orca --help >artifacts/reader-qa/orca-help.txt
+            orca --enable=speech --debug-file=artifacts/reader-qa/orca-debug.log --replace >artifacts/reader-qa/orca-process.log 2>&1 &
+            reader=$!
+            trap "kill $reader $wm 2>/dev/null || true; pulseaudio --kill || true" EXIT
+            sleep 5
+            kill -0 "$reader" || { cat artifacts/reader-qa/orca-process.log; exit 1; }
+            NAGORA_READER_HEADFUL=1 NAGORA_READER_OS_KEYS=1 NAGORA_QA_DEMO_ONLY=1 NAGORA_QA_SCRIPT=tests/reader_ax_qa.py python tests/run_visual_local.py
+          '
+      - name: Verify actual Orca speech-log labels
+        if: always()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          folder=Path('artifacts/reader-qa')
+          p=folder/'orca-debug.log'
+          process=folder/'orca-process.log'
+          if process.exists():
+              print('Orca process diagnostics:',process.read_text(errors='replace')[-2000:])
+          if not p.exists():
+              raise SystemExit('No Orca debug log: actual reader speech not verified')
+          lines=p.read_text(errors='replace').splitlines()
+          speech=[x for x in lines if re.search(r'SPEECH OUTPUT|speaking|SPEECH DISPATCHER.*speak',x,re.I)]
+          (folder/'orca-speech-only.txt').write_text('\n'.join(speech))
+          targets=('Concepto o prestación','Monto en pesos','Por cobrar')
+          seen={t:any(t.casefold() in x.casefold() for x in speech) for t in targets}
+          for t in targets:
+              candidates=[x for x in lines if t.casefold() in x.casefold()]
+              print('Target debug lines',t,len(candidates),'sample:',candidates[:3])
+          print('Speech marker count:',len(speech),'sample:',speech[:10])
+          print('Orca speech-log evidence:',seen)
+          if not all(seen.values()):
+              raise SystemExit('Named controls not all verified in actual Orca speech log')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orca-retry-evidence
+          path: artifacts/reader-qa/
+          if-no-files-found: warn

@@ -4,9 +4,10 @@ const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const sources = ['Obra social','Prepaga','Particular','Otro'];
 const categories = ['Alquiler','Servicios','Insumos','Matrícula profesional','Equipamiento','Impuestos','Software','Otros'];
-const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil'];
+const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil','Personas'];
 let demoOnly=false;
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
+let contactItems=[], contactDetail=null, contactQuery='', includeArchived=false;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const pesos = cents => {
   const exact = BigInt(cents);
@@ -35,7 +36,7 @@ const shapes = {
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${shapes[name]}</svg>`;
 const sourceIcons=['bank','shield','people','more'];
-const navIcons=['home','coins','clock','wallet','bank','chart','calendar','people'];
+const navIcons=['home','coins','clock','wallet','bank','chart','calendar','people','people'];
 const brand = '<div class="brand"><svg aria-hidden="true" viewBox="0 0 56 44"><path fill="#087f73" d="M2 34 12 10c2-5 6-7 11-7 5 0 8 3 10 7l5 12 6-15c1-3 3-4 6-4h5L44 33c-2 5-5 7-10 7-4 0-7-2-9-6l-6-13-5 13c-1 4-4 6-8 6H0z"/></svg><div>Nagora<br>Salud</div></div>';
 const button = (action,label,primary=false) => `<button type="button" data-action="${action}" ${primary?'class="primary"':''}>${label}</button>`;
 const options = (items, selected) => items.map(item => {
@@ -71,9 +72,12 @@ async function api(path, data) {
 }
 async function refresh(month=state?.month) {
   state = await api('state'+(month?'?month='+encodeURIComponent(month):''));
-  render();
+  if (page==='Personas') await loadContacts(contactDetail?.contact.id);
+  else render();
 }
 function auth(register=false) {
+  contactItems=[]; contactDetail=null; contactQuery=''; includeArchived=false;
+  page='Inicio';
   if(demoOnly) {
     layout.innerHTML=`<main id="main" class="auth" tabindex="-1">${brand}<section class="panel"><h1>Probá Nagora Salud</h1><p>Usá datos ficticios. Cada sesión de prueba es independiente y los cambios pueden perderse si el servicio se reinicia.</p>${button('demo','Entrar a la demo',true)}</section></main>`;
     return;
@@ -176,9 +180,54 @@ function projectionDetail(projection, totals) {
       : `<strong>Caja estimada al cierre: ${pesos(estimate)}</strong>`}
     <p>El saldo bancario puede ser distinto.</p></details>`;
 }
+function contactTitle(contact) { return contact.name || 'Ficha sin nombre'; }
+async function loadContacts(ident=null) {
+  const snapshot = state;
+  if (ident !== null && ident !== undefined) {
+    const detail=await api('contacts/'+ident);
+    if (state !== snapshot || page!=='Personas') return;
+    contactDetail=detail;
+  } else {
+    const result=await api('contacts?q='+encodeURIComponent(contactQuery)+'&archived='+Number(includeArchived));
+    if (state !== snapshot || page!=='Personas') return;
+    contactItems=result.contacts;
+    contactDetail=null;
+  }
+  render();
+}
+function contactsPage() {
+  if (!contactDetail) {
+    return heading('Personas','Fichas administrativas opcionales. No guardes información clínica.',button('contact-new','Agregar ficha',true))+
+      `<section class="panel"><form data-contact-search="true">
+        ${field('Buscar por nombre o contacto','contact-query',contactQuery,'search',false)}
+        <label><input type="checkbox" name="include-archived" ${includeArchived?'checked':''}> Mostrar fichas archivadas</label>
+        <div class="toolbar"><button type="submit">Buscar</button></div>
+        <p class="error" role="alert"></p></form>
+        <h2>Mis fichas</h2>${contactItems.map(c=>`<article class="entry row"><div><h3>${esc(contactTitle(c))}</h3><p>${esc(c.contact||'Sin contacto')}${c.archived?' · Archivada':''}</p></div>${button('contact-show:'+c.id,'Ver ficha')}</article>`).join('')||'<p>No encontramos fichas. Agregá una o cambiá la búsqueda.</p>'}</section>`;
+  }
+  const {contact, movements, pending, available_movements}=contactDetail;
+  return heading(esc(contactTitle(contact)),contact.archived?'Ficha archivada':'Ficha administrativa',
+    !contact.archived && available_movements.length?button('contact-link:'+contact.id,'Vincular ingreso',true):'')+
+    `<section class="panel"><p>Contacto: ${esc(contact.contact||'Sin contacto')}</p>
+      <div class="toolbar">${button('contacts-list','Volver a fichas')}${button('contact-edit:'+contact.id,'Editar ficha')}${button((contact.archived?'contact-restore:':'contact-archive:')+contact.id,contact.archived?'Restaurar ficha':'Archivar ficha')}</div>
+      ${!contact.archived&&!available_movements.length?'<p class="muted">No hay ingresos sin vincular. Podés registrarlos en Ingresos.</p>':''}
+      <h2>Por cobrar</h2><ul><li>Particular: ${pesos(pending.particular)}</li><li>Financiador: ${pesos(pending.financiador)}</li><li>Otro origen: ${pesos(pending.otro)}</li></ul></section>
+      <section class="panel"><h2>Historial financiero</h2>
+      ${movements.map(r=>`<article class="entry"><h3>${esc(r.concept)}</h3><p>${esc(r.payer_name||r.source)} · ${dateText(r.day)} · ${pesos(r.amount)} · ${esc(r.state)}</p>
+        <p>Cobrado: ${pesos(r.cash)} · Por cobrar: ${pesos(r.void?0:r.balance)}</p>
+        <div class="toolbar">${button('show:'+r.id,'Ver movimiento')}${button('contact-unlink:'+contact.id+':'+r.id,'Desvincular')}</div></article>`).join('')||'<p>No hay ingresos vinculados. Usá «Vincular ingreso» para agregar uno existente.</p>'}</section>`;
+}
+function contactForm(contact=null) {
+  formDialog(contact?'Editar ficha':'Agregar ficha',contact?'contacts/'+contact.id+'/edit':'contacts',
+    '<p>Completá el nombre o un contacto. Ambos son opcionales por separado. No ingreses información clínica.</p>'+
+    field('Nombre o alias','name',contact?.name,'text',false)+field('Contacto (teléfono o correo)','contact',contact?.contact,'text',false),'Guardar ficha');
+  dialog.querySelector('[name="name"]').maxLength=120;
+  dialog.querySelector('[name="contact"]').maxLength=160;
+}
 function renderPage() {
   const {totals,records,payers,profile} = state;
   const pending = records.filter(r=>r.kind==='income' && !r.void && r.balance);
+  if (page==='Personas') return contactsPage();
   if (page==='Inicio') {
     const first = commitments()[0];
     const pendingLabel = pending.length===1?'1 cobro pendiente':pending.length+' cobros pendientes';
@@ -441,7 +490,28 @@ async function action(name) {
       break;
     case 'demo': await api('demo',{}); await refresh(); break;
     case 'logout': await api('logout',{}); state=null; page='Inicio'; origin=''; status=''; auth(); break;
-    case 'page': page=arg; render(); document.querySelector('main').focus(); break;
+    case 'page':
+      page=arg;
+      if(page==='Personas') { contactDetail=null; contactQuery=''; includeArchived=false; await loadContacts(); }
+      else render();
+      document.querySelector('main').focus(); break;
+    case 'contacts-list': await loadContacts(); document.querySelector('main').focus(); break;
+    case 'contact-show': await loadContacts(Number(arg)); document.querySelector('main').focus(); break;
+    case 'contact-new': contactForm(); break;
+    case 'contact-edit': contactForm(contactDetail.contact); break;
+    case 'contact-link':
+      formDialog('Vincular ingreso','contacts/'+arg+'/link',
+        '<p>Elegí un ingreso ya registrado. No se creará un movimiento nuevo.</p>'+
+        select('Ingreso','movement',contactDetail.available_movements.map(m=>[m.id,m.concept+' · '+dateText(m.day)+' · '+pesos(m.amount)])),'Vincular ingreso');
+      break;
+    case 'contact-unlink':
+      formDialog('Desvincular ingreso','contacts/'+arg+'/unlink',
+        '<p>El movimiento y sus cobros se conservan. Solo se quitará el vínculo con esta ficha.</p><input name="movement" type="hidden" value="'+esc(paymentId)+'">','Desvincular ingreso');
+      break;
+    case 'contact-archive': case 'contact-restore':
+      formDialog(command==='contact-archive'?'Archivar ficha':'Restaurar ficha','contacts/'+arg+'/'+(command==='contact-archive'?'archive':'restore'),
+        '<p>Los ingresos y su historial se conservan.</p>',command==='contact-archive'?'Archivar ficha':'Restaurar ficha');
+      break;
     case 'close': dialog.close(); break;
     case 'voice-listen': listenToMovement(); break;
     case 'voice-apply': applyMovementPhrase(); break;
@@ -515,6 +585,17 @@ document.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target;
   if (form.dataset.liquidationStep) { await submitLiquidation(form); return; }
+  if (form.dataset.contactSearch) {
+    const values=new FormData(form);
+    contactQuery=String(values.get('contact-query')||'');
+    includeArchived=values.get('include-archived')==='on';
+    const submit=form.querySelector('button[type="submit"]');
+    submit.disabled=true;
+    try { await loadContacts(); document.querySelector('[name="contact-query"]').focus(); }
+    catch(error) { form.querySelector('.error').textContent=error.message; }
+    finally { submit.disabled=false; }
+    return;
+  }
   const submit=form.querySelector('button.primary');
   const errorBox=form.querySelector('.error');
   if(submit.disabled) return;
@@ -522,7 +603,10 @@ document.addEventListener('submit',async event=>{
   submit.disabled=true;
   errorBox.textContent='';
   const data=Object.fromEntries(new FormData(form));
-  for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
+  const contactWrite=form.dataset.endpoint==='contacts'||form.dataset.endpoint.startsWith('contacts/');
+  if(contactWrite) {
+    if('movement' in data) data.movement=Number(data.movement);
+  } else for(const key of ['paid','recurrence','confirm_duplicate']) data[key]=data[key]==='on';
   const paymentMovement = form.dataset.paymentMovement;
   if (paymentMovement) {
     data.version = Number(form.dataset.paymentVersion);
@@ -563,6 +647,9 @@ document.addEventListener('submit',async event=>{
     }
     if(dialog.open) dialog.close();
     const previous=state;
+    if(form.dataset.endpoint==='contacts') {
+      contactQuery=''; includeArchived=false; contactDetail=null;
+    }
     if(form.dataset.endpoint==='movements') {
       page=data.kind==='income'?'Ingresos':'Gastos';
       origin=''; status='';

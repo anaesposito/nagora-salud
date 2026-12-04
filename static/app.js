@@ -138,10 +138,11 @@ function commitments() {
   ].sort((a,b)=>a.day.localeCompare(b.day));
 }
 let allIncome=false;
-function incomePage(items,pending,totals) {
+function incomePage(items,pending,totals,hasMonthIncome) {
   const full=allIncome || Boolean(origin || status);
+  const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p>';
   return `<div class="income-screen">
-    <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1>Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
+    <header class="income-title"><span class="symbol">${icon('coins')}</span><div><h1 tabindex="-1">Ingresos y honorarios</h1><p>Registrá tus cobros y seguí cuánto te deben.</p></div></header>
     <div class="income-top">
       <article class="income-kpi mint">${icon('wallet')}<div><span>${state.month===state.today.slice(0,7)?'Cobrado este mes':'Cobrado en el mes elegido'}</span><strong>${pesos(totals.received)}</strong></div></article>
       <article class="income-kpi yellow">${icon('clock')}<div><span>Por cobrar</span><strong>${pesos(totals.pending)}</strong><small>${pending.length} ${pending.length===1?'cobro pendiente':'cobros pendientes'}</small></div></article>
@@ -155,12 +156,25 @@ function incomePage(items,pending,totals) {
         <span class="income-label"><strong>${esc(r.payer_name||r.source)}</strong><small>${esc(r.concept)}</small></span>
         <time datetime="${r.day}">${new Intl.DateTimeFormat('es-AR',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(r.day+'T00:00:00Z'))}</time>
         <strong>${pesos(r.amount)}</strong><span class="badge ${r.balance&&!r.void?'waiting':''}">${r.state}</span>
-      </button>`).join('')||empty}
+      </button>`).join('')||emptyIncome}
     </section><section class="income-filters" aria-label="Filtros">
       <h2>${icon('filter')} Filtrar por…</h2>
       ${sources.map((source,i)=>`<button type="button" data-action="origin:${i}" aria-pressed="${origin===source}">${icon(sourceIcons[i])}<span>${source}</span><span aria-hidden="true">›</span></button>`).join('')}
       ${period()}${select('Estado','filter-state',[['','Todos'],'Por cobrar','Cobrado','Parcialmente cobrado','Cerrado con ajuste','Anulado'],status)}
     </section></div></div>`;
+}
+function projectionDetail(projection, totals) {
+  if (!projection) return '';
+  const {income, expense, undated, overdue, estimate} = projection;
+  return `<details class="panel closing-projection"><summary>Estimación al cierre del mes</summary>
+    <p>Si los cobros y los pagos con vencimiento confirmado se cumplen, así quedaría tu caja al cierre.</p>
+    <ul><li>Cobrado este mes: ${pesos(totals.received)}</li><li>Pagado este mes: ${pesos(totals.spent)}</li>
+      <li>Por cobrar hasta fin de mes: ${pesos(income)}</li><li>Por pagar hasta fin de mes: ${pesos(expense)}</li></ul>
+    ${estimate === null ? `<strong>Proyección incompleta</strong>
+      ${undated ? `<p>Movimientos pendientes sin fecha de vencimiento: ${undated}.</p>` : ''}
+      ${overdue ? `<p>Vencimientos pasados que necesitan una nueva fecha confirmada: ${overdue}.</p>` : ''}`
+      : `<strong>Caja estimada al cierre: ${pesos(estimate)}</strong>`}
+    <p>El saldo bancario puede ser distinto.</p></details>`;
 }
 function renderPage() {
   const {totals,records,payers,profile} = state;
@@ -170,6 +184,7 @@ function renderPage() {
     const pendingLabel = pending.length===1?'1 cobro pendiente':pending.length+' cobros pendientes';
     return heading('Hola, '+esc(profile.name.split(' ')[0]),'Tu actividad, sin complicaciones.') +
       `<section class="home-overview" aria-label="Resumen de tu actividad">
+        <div class="home-primary">${button('income','Registrar ingreso',true)}</div>
         <div class="toolbar">${period()}</div>
         <div class="home-metrics">
           ${card('Ya cobraste este mes',totals.received)}
@@ -177,8 +192,8 @@ function renderPage() {
           ${card('Te quedó de lo cobrado',totals.net,'mint')}
         </div>
         <p class="home-explainer">El último importe es lo que cobraste menos lo que pagaste en el mes. <strong>No es una proyección al cierre.</strong> Lo pendiente incluye cobros de otros meses.</p>
-        <div class="home-primary">${button('income','Registrar ingreso',true)}</div>
       </section>
+      ${projectionDetail(state.projection, totals)}
       <section class="panel home-next"><h2>¿Qué podés hacer ahora?</h2>
         <p>${pending.length?'Tenés '+pendingLabel+'.':'No tenés cobros pendientes registrados.'}</p>
         ${pending.length?button('page:Pendientes','Revisar cobros pendientes'):''}
@@ -190,10 +205,10 @@ function renderPage() {
   }
   if (page==='Ingresos' || page==='Gastos') {
     const income = page==='Ingresos';
-    const items = records.filter(r=>r.kind===(income?'income':'expense') &&
-      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month)) || r.payment_history.some(s=>s.day?.startsWith(state.month))) &&
-      (!income || ((!origin||r.source===origin)&&(!status||r.state===status))));
-    if(income) return incomePage(items,pending,totals);
+    const monthItems = records.filter(r=>r.kind===(income?'income':'expense') &&
+      (r.day.startsWith(state.month) || r.settlements.some(s=>s.day.startsWith(state.month)) || r.payment_history.some(s=>s.day?.startsWith(state.month))));
+    const items = income ? monthItems.filter(r=>(!origin||r.source===origin)&&(!status||r.state===status)) : monthItems;
+    if(income) return incomePage(items,pending,totals,monthItems.length>0);
     return heading(income?'Ingresos y honorarios':'Mis gastos',income?'Registrá lo que ganaste y controlá lo que todavía te deben.':'Revisá lo que pagaste y lo que te falta pagar.',
       button(income?'income':'expense',income?'+ Registrar ingreso':'+ Registrar gasto',true)) +
       `<div class="toolbar">${period()}${income?select('Origen','filter-source',[['','Todos'],...sources],origin)+select('Estado','filter-state',[['','Todos'],'Por cobrar','Cobrado','Parcialmente cobrado','Cerrado con ajuste','Anulado'],status):''}</div>
@@ -439,6 +454,7 @@ async function action(name) {
       break;
     }
     case 'income-list': allIncome=!allIncome; render(); document.querySelector('.income-list header button')?.focus(); break;
+    case 'clear-income-filters': origin=''; status=''; render(); document.querySelector('main').focus(); break;
     case 'origin': {
       const source=sources[Number(arg)];
       origin=origin===source?'':source;
@@ -555,7 +571,8 @@ document.addEventListener('submit',async event=>{
     }
     const month=form.dataset.endpoint==='movements'?data.day.slice(0,7):previous?.month;
     await refresh(month);
-    document.querySelector('main').focus();
+    const savedIncome = form.dataset.endpoint === 'movements' && data.kind === 'income';
+    document.querySelector(savedIncome ? 'main h1' : 'main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
   } catch(error) {
     errorBox.textContent=paymentMovement && error instanceof TypeError
@@ -573,4 +590,3 @@ document.addEventListener('submit',async event=>{
   finally { submit.disabled=false; }
 });
 api('config').then(config=>{ demoOnly=config.demoOnly; }).catch(()=>{}).then(()=>refresh().catch(()=>auth()));
-

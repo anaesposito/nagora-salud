@@ -170,6 +170,7 @@ function renderPage() {
     const pendingLabel = pending.length===1?'1 cobro pendiente':pending.length+' cobros pendientes';
     return heading('Hola, '+esc(profile.name.split(' ')[0]),'Tu actividad, sin complicaciones.') +
       `<section class="home-overview" aria-label="Resumen de tu actividad">
+        <div class="home-primary">${button('income','Registrar ingreso',true)}</div>
         <div class="toolbar">${period()}</div>
         <div class="home-metrics">
           ${card('Ya cobraste este mes',totals.received)}
@@ -177,7 +178,6 @@ function renderPage() {
           ${card('Te quedó de lo cobrado',totals.net,'mint')}
         </div>
         <p class="home-explainer">El último importe es lo que cobraste menos lo que pagaste en el mes. <strong>No es una proyección al cierre.</strong> Lo pendiente incluye cobros de otros meses.</p>
-        <div class="home-primary">${button('income','Registrar ingreso',true)}</div>
       </section>
       <section class="panel home-next"><h2>¿Qué podés hacer ahora?</h2>
         <p>${pending.length?'Tenés '+pendingLabel+'.':'No tenés cobros pendientes registrados.'}</p>

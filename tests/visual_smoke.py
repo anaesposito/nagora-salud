@@ -31,6 +31,15 @@ async def main():
             else:
                 raise AssertionError("Demo mode not available; run server with NAGORA_DEMO_ONLY=1")
             await page.screenshot(path=str(OUT / f"home-{width}.png"), full_page=True)
+            if width in (390, 1280):
+                detail = page.locator('.closing-projection')
+                await detail.locator('summary').click()
+                await expect(detail.get_by_text('Cobrado este mes:', exact=False)).to_be_visible()
+                await expect(detail.get_by_text('Por pagar hasta fin de mes:', exact=False)).to_be_visible()
+                await expect(detail.locator('strong')).to_be_visible()
+                assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+                await detail.screenshot(path=str(OUT / f'closing-projection-{width}.png'))
+                await detail.locator('summary').click()
             metrics = await page.evaluate("""() => ({
                 viewport: innerWidth,
                 documentWidth: document.documentElement.scrollWidth,

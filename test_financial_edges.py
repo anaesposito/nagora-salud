@@ -55,3 +55,51 @@ class FinancialEdges(unittest.TestCase):
         self.client.call(path, dict(key='retry', amount='0,03', day=self.when, reason='Pago'))
         self.assertEqual(self.state()['records'][0]['balance'], 0)
 
+    def test_current_month_projection_uses_effective_balances(self):
+        def december():
+            return self.client.call('/api/state?month=2026-12')
+
+        def check(cash, income, expense):
+            snapshot = december()
+            self.assertEqual(snapshot['totals']['net'], cash)
+            self.assertEqual(snapshot['projection'], dict(income=income, expense=expense,
+                             undated=0, overdue=0, estimate=8300000))
+
+        with patch('server.today', return_value=date(2026, 12, 15)), patch('domain.today', return_value=date(2026, 12, 15)):
+            common = dict(day='2026-12-15', paid_day='2026-12-15')
+            self.movement(**common, amount='80000', paid=True)
+            self.movement(**common, kind='expense', source='Otros', amount='10000', paid=True)
+            income = self.movement(**common, amount='20000', due='2026-12-20')
+            expense = self.movement(**common, kind='expense', source='Otros', amount='7000', due='2026-12-22')
+            check(7000000, 2000000, 700000)
+            self.movement(**common, amount='9000', due='2027-01-05')
+            self.client.call(f'/api/movements/{income}/remind', dict(day='2026-12-18', note='Recordatorio'))
+            check(7000000, 2000000, 700000)
+            for month in ('2026-11', '2027-01'):
+                self.assertIsNone(self.client.call('/api/state?month='+month)['projection'])
+
+        with patch('server.today', return_value=date(2026, 12, 17)), patch('domain.today', return_value=date(2026, 12, 17)):
+            self.client.call(f'/api/movements/{income}/settle', dict(amount='5000', day='2026-12-16', reason='Pago'))
+            check(7500000, 1500000, 700000)
+            def income_record():
+                return next(r for r in december()['records'] if r['id'] == income)
+            payment = income_record()['settlements'][0]['id']
+            self.client.call(f'/api/movements/{income}/payments/{payment}/reverse', dict(version=0, note='Cobro duplicado'))
+            check(7000000, 2000000, 700000)
+            self.assertEqual([(e['payment'], e['version'], e['amount']) for e in income_record()['payment_history']],
+                             [(payment, 0, 500000), (payment, 1, None)])
+            self.client.call(f'/api/movements/{expense}/settle', dict(amount='2000', day='2026-12-16', reason='Pago'))
+            check(6800000, 2000000, 500000)
+            self.movement(day='2026-12-17', amount='123,45')
+            self.movement(day='2026-12-17', amount='234,56', due='2026-12-16')
+            snapshot = december()
+            self.assertEqual(snapshot['totals']['net'], 6800000)
+            self.assertEqual(snapshot['projection'], dict(income=2000000, expense=500000, undated=1,
+                                                         overdue=1, estimate=None))
+
+    def test_projection_counts_only_materialized_recurring_expenses_due_this_month(self):
+        with patch('server.today', return_value=date(2026, 12, 15)), patch('domain.today', return_value=date(2026, 12, 15)):
+            self.movement(kind='expense', source='Alquiler', amount='7000,01', day='2026-11-22',
+                          due='2026-11-22', recurrence=True, paid=True, paid_day='2026-11-22')
+            projection = self.client.call('/api/state?month=2026-12')['projection']
+            self.assertEqual(projection, dict(income=0, expense=700001, undated=0, overdue=0, estimate=-700001))

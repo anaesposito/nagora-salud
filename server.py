@@ -92,6 +92,10 @@ class App(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_route(True)
 
+    def read_body(self, length):
+        self.connection.settimeout(5)
+        return self.rfile.read(length)
+
     def handle_route(self, write):
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -115,8 +119,7 @@ class App(BaseHTTPRequestHandler):
                     raise ValueError('La solicitud tiene un formato o tamaño inválido.')
                 # Consume only the bounded body before closing a rejected request:
                 # unread bytes can reset the socket and hide the 403 on Windows.
-                self.connection.settimeout(5)
-                raw = self.rfile.read(length)
+                raw = self.read_body(length)
                 if len(raw) != length:
                     raise ValueError('La solicitud está incompleta. Probá de nuevo.')
                 if self.headers.get('Origin') != self.server.origin:

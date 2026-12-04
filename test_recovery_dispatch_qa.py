@@ -1,4 +1,5 @@
 """Proof of isolated, retryable recovery mail dispatch; no actual network."""
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +62,15 @@ class RecoveryDispatchTests(unittest.TestCase):
                                now=self.now if now is None else now)
             cancel_owner(db,self.owner)
             return result
+
+    def test_nullable_primary_key_is_rejected_in_both_sql_dialects(self):
+        # SQLite permits NULL in non-rowid primary keys unless explicitly
+        # declared NOT NULL; BIGINT is used for the PostgreSQL port.
+        with self.assertRaises(sqlite3.IntegrityError):
+            with transaction(self.path) as db:
+                db.execute("""INSERT INTO qa_recovery_dispatch(owner,job,key_id,digest,requested,expires,due)
+                              VALUES(NULL,?,?,?,?,?,?)""", ('a'*64, 'test-v1', 'b'*64, 1000, 1900, 1000))
+        self.assertEqual(self.queued(),[])
 
     def test_neutral_metadata_only_and_rollback(self):
         neutral = self.queue('unknown@example.test')

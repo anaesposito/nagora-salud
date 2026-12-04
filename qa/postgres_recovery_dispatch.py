@@ -1,5 +1,6 @@
 """Fresh PostgreSQL QA proof only, separate lab schema, no provider or server."""
 import os
+import sqlite3
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 
@@ -79,6 +80,16 @@ def run(dsn):
     def poll(transport=mail, keyring=keys):
         return dispatch_one(connection,transport,keyring,clock=lambda:now)
 
+    try:
+        with transaction(connection) as db:
+            db.execute("""INSERT INTO qa_recovery_dispatch(owner,job,key_id,digest,requested,expires,due)
+                          VALUES(NULL,?,?,?,?,?,?)""", ('a'*64,'test-v1','b'*64,1000,1900,1000))
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError('NULL owner admitted')
+    assert not queued()
+
     neutral=queue('unknown@example.test')
     assert neutral==queue('demo@example.test') and not queued()
     try:
@@ -101,7 +112,7 @@ def run(dsn):
     # The public marker must still accept the separate lab setup and reopening.
     lab.storage.initialize()
     assert queued()[0]['job']==item['job']
-    print('PASS PostgreSQL dispatch: neutral response, rollback, metadata-only persistence, public marker restart')
+    print('PASS PostgreSQL dispatch: neutral response, mandatory owner, rollback, metadata-only persistence, public marker restart')
 
     class ProveUnlocked(SyntheticMemoryTransport):
         def send_code(self,*args,**kwargs):

@@ -21,7 +21,7 @@ LEASE_SECONDS = 45
 def install_test_schema(db):
     """Manual in disposable test DB only; not part of production migrations."""
     db.execute("""CREATE TABLE IF NOT EXISTS qa_recovery_dispatch (
-        owner BIGINT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+        owner BIGINT NOT NULL PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
         job TEXT NOT NULL UNIQUE CHECK(length(job)=64),
         key_id TEXT NOT NULL,
         digest TEXT NOT NULL CHECK(length(digest)=64),

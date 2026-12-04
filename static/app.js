@@ -73,6 +73,78 @@ async function refresh(month=state?.month) {
   state = await api('state'+(month?'?month='+encodeURIComponent(month):''));
   render();
 }
+// Export only the selected-month events, plus the same explicitly labelled
+// account-wide balances already shown in the app. Never include profile,
+// credentials, contact details, references, or revision notes.
+function monthlyCSV(snapshot) {
+  const {month, records, totals} = snapshot;
+  const cell = value => {
+    const text = String(value ?? '');
+    // Protect spreadsheet consumers against formula injection, including
+    // leading controls/whitespace, BOM and full-width operator variants.
+    const guarded = /^[\s\u0000-\u001f\u007f\ufeff]*[=+@\-＝＋＠－]/u.test(text)
+      || /^[\t\r\n]/u.test(text) ? "'" + text : text;
+    return '"' + guarded.replaceAll('"','""') + '"';
+  };
+  const moneyCell = cents => {
+    if (!Number.isSafeInteger(cents)) {
+      throw new Error('El importe supera el rango de exportación exacta. No se descargaron los datos.');
+    }
+    const value = BigInt(cents);
+    const absolute = value < 0n ? -value : value;
+    return (value < 0n ? '-' : '') + absolute / 100n + ',' + String(absolute % 100n).padStart(2,'0');
+  };
+  const rows = [['Tipo','Mes','Concepto o indicador','Fecha','Estado','Importe ARS'].map(cell).join(';')];
+  const append = (type, concept, date, status, amount) => rows.push(
+    [type,month,concept,date,status].map(cell).concat(moneyCell(amount)).join(';')
+  );
+  for (const [label,key] of [
+    ['Cobrado en el mes','received'], ['Pagado en el mes','spent'],
+    ['Me queda según registros','net'], ['Resultado de mi actividad','activity'],
+    ['Honorarios generados en el mes','generated'], ['Descuentos y ajustes del mes','discounts'],
+    ['Por cobrar (todos los meses)','pending'], ['Retenciones registradas (todos los meses)','retained']
+  ]) append('Resumen',label,'','',totals[key]);
+  for (const record of records) {
+    const kind = record.kind === 'income' ? 'Ingreso' : 'Gasto';
+    if (record.day.startsWith(month)) {
+      append(kind + ' registrado',record.concept,record.day,record.state,record.amount);
+    }
+    // The current effective settlements are the source of the screen totals;
+    // a reversed payment no longer appears and a corrected payment appears once.
+    if (!record.void) {
+      for (const entry of record.settlements) {
+        if (entry.day.startsWith(month)) {
+          const type = entry.reason === 'Pago' ? (record.kind === 'income' ? 'Cobro' : 'Pago de gasto') : entry.reason;
+          append(type,record.concept,entry.day,record.state,entry.amount);
+        }
+      }
+    }
+  }
+  return '\ufeff' + rows.join('\r\n') + '\r\n';
+}
+async function exportMonth() {
+  const requested = state.month;
+  const previous = state;
+  // Revalidate the cookie on the server: stale sessions cannot export
+  // cached data after logging out in another tab.
+  const snapshot = await api('state?month='+encodeURIComponent(requested));
+  if (state !== previous || page !== 'Resultado' || document.querySelector('input[name=month]')?.value !== requested) return;
+  const content = monthlyCSV(snapshot);
+  state = snapshot;
+  render();
+  const url = URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));
+  const download = document.createElement('a');
+  download.href = url;
+  download.download = 'nagora-movimientos-'+requested+'.csv';
+  document.body.append(download);
+  try { download.click(); }
+  finally {
+    download.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  document.querySelector('[data-action="export-month"]')?.focus();
+  notify('Se preparó el archivo del mes elegido.');
+}
 function auth(register=false) {
   if(demoOnly) {
     layout.innerHTML=`<main id="main" class="auth" tabindex="-1">${brand}<section class="panel"><h1>Probá Nagora Salud</h1><p>Usá datos ficticios. Cada sesión de prueba es independiente y los cambios pueden perderse si el servicio se reinicia.</p>${button('demo','Entrar a la demo',true)}</section></main>`;
@@ -229,7 +301,7 @@ function renderPage() {
     }).join('')||'Agregá una entidad para poder registrar sus liquidaciones.'}</section>`;
   if(page==='Resultado') return heading('Resultado de mi actividad','Dos formas de mirar el mes.') +
     `<div class="toolbar">${period()}</div><div class="cards">${card('Me queda según registros',totals.net,'mint')}${card('Resultado de mi actividad',totals.activity)}</div>
-    <section class="panel"><h2>¿Cómo se calcula?</h2><details><summary>Me queda según registros</summary><p>Cobros recibidos menos gastos pagados. Puede diferir del saldo de tu cuenta y de lo que queda después de impuestos.</p></details>
+    <section class="panel"><h2>Descargar movimientos del mes</h2><p>El archivo incluye los movimientos del mes elegido y un resumen. Lo pendiente y las retenciones acumuladas se muestran aparte.</p>${button('export-month','Descargar CSV',true)}</section><section class="panel"><h2>¿Cómo se calcula?</h2><details><summary>Me queda según registros</summary><p>Cobros recibidos menos gastos pagados. Puede diferir del saldo de tu cuenta y de lo que queda después de impuestos.</p></details>
     <details><summary>Resultado de mi actividad</summary><p>Honorarios y gastos según la fecha registrada. Los descuentos aceptados y otros ajustes se restan en el mes registrado. Las retenciones no se restan como pérdida definitiva ni aumentan caja.</p><p>Honorarios generados en el mes: ${pesos(totals.generated)}. Descuentos y ajustes del mes: ${pesos(totals.discounts)}.</p><p>Retenciones registradas acumuladas: ${pesos(totals.retained)}. Revisá su clasificación en las liquidaciones; no se presumen recuperadas ni perdidas.</p></details>
     <h3>Impuestos pendientes</h3><p>${pesos(sum(records.filter(r=>r.kind==='expense'&&r.source==='Impuestos'&&!r.void),'balance'))} · Se restan de “Me queda” cuando los pagás.</p></section>`;
   if(page==='Calendario') return heading('Próximos compromisos','Cobros, vencimientos y recordatorios.') +
@@ -425,6 +497,7 @@ async function action(name) {
   const [command,arg,paymentId]=name.split(':');
   const r=state?.records.find(m=>String(m.id)===arg);
   switch(command) {
+    case 'export-month': await exportMonth(); break;
     case 'liquidations': liquidationList(); break;
     case 'liquidation-new': startLiquidation(); break;
     case 'liquidation-show': liquidationDetail(Number(arg)); break;

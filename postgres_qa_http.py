@@ -135,8 +135,15 @@ def run(dsn):
                         assert transport.messages[pending][1]==code
                         anonymous.call('/api/recovery/email/reset',
                             dict(email='qa-b@example.test',code=code,password='other phantom password'),expected=400)
+                        # The accepted prior code is still active while a later
+                        # request is queued. An email reset must cancel its lease
+                        # atomically, not let a stale worker revive credentials.
+                        anonymous.call('/api/recovery/email/request',dict(email=creds['email']))
+                        email_pending=claim_one(dispatch.connect,now=now[0])
                         reset=dict(email=creds['email'],code=code,password='synthetic replacement passphrase')
                         anonymous.call('/api/recovery/email/reset',reset)
+                        assert acknowledge(dispatch.connect,email_pending,accepted=True,now=now[0])=='stale'
+                        assert dispatch.tick()=='idle'
                         a.call('/api/state',expected=401)
                         anonymous.call('/api/recovery/email/reset',reset,expected=400)
                         anonymous.call('/api/login',dict(creds,password=reset['password']))
@@ -164,7 +171,7 @@ def run(dsn):
                         assert acknowledge(dispatch.connect,pending2,accepted=True,now=now[0])=='stale'
                         assert dispatch.tick()=='idle'
                         assert len(transport.messages)==1
-                        print('PASS HTTP queued recovery: neutral before worker, restart persists, independent write, retry/crash same code, activation/redeem, owner isolation and offline cancellation without worker')
+                        print('PASS HTTP queued recovery: neutral before worker, restart persists, independent write, retry/crash same code, activation/redeem, owner isolation, email cancellation and offline cancellation without worker')
                 finally:
                     app.shutdown();t.join(timeout=5)
     print('PASS PostgreSQL HTTP: registration, exact cents, projection, idempotency, payment reversal/recollection, contact isolation, restart, concurrent agreements, liquidation, expense and simulated email reset')

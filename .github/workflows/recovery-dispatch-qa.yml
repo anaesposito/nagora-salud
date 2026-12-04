@@ -1,0 +1,21 @@
+name: Recuperación — despacho QA sin red
+on:
+  pull_request:
+    branches: [feat/email-recovery-simulation-20261203]
+    paths:
+      - 'qa/recovery_dispatch.py'
+      - 'test_recovery_dispatch_qa.py'
+      - '.github/workflows/recovery-dispatch-qa.yml'
+permissions:
+  contents: read
+jobs:
+  dispatch-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Synthetic dispatch proof
+        run: python -m unittest -v test_recovery_dispatch_qa

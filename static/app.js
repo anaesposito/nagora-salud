@@ -573,9 +573,13 @@ document.addEventListener('submit',async event=>{
     document.querySelector(savedIncome ? 'main h1' : 'main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
   } catch(error) {
-    errorBox.textContent=paymentMovement && error instanceof TypeError
-      ? 'No pudimos confirmar el cambio por un problema de conexión. Tus datos siguen acá. Revisá la conexión e intentá otra vez.'
-      : error.message;
+    const movementNetworkError = form.dataset.endpoint === 'movements'
+      && form.isConnected && dialog.open && error instanceof TypeError;
+    errorBox.textContent=movementNetworkError
+      ? 'No pudimos confirmar si se guardó por un problema de conexión. Tus datos siguen acá. Revisá tu conexión y volvé a intentar.'
+      : paymentMovement && error instanceof TypeError
+        ? 'No pudimos confirmar el cambio por un problema de conexión. Tus datos siguen acá. Revisá la conexión e intentá otra vez.'
+        : error.message;
     if (paymentMovement) {
       errorBox.focus();
       if (error.status===409) await refresh().catch(()=>{});

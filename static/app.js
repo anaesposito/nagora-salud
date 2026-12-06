@@ -6,6 +6,7 @@ const sources = ['Obra social','Prepaga','Particular','Otro'];
 const categories = ['Alquiler','Servicios','Insumos','Matrícula profesional','Equipamiento','Impuestos','Software','Otros'];
 const pages = ['Inicio','Ingresos','Pendientes','Gastos','Convenios','Resultado','Calendario','Perfil','Personas'];
 let demoOnly=false, emailRecovery=false;
+let pendingIncomeMonth = '';
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
 let contactItems=[], contactDetail=null, contactQuery='', includeArchived=false;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -72,6 +73,7 @@ async function api(path, data) {
 }
 async function refresh(month=state?.month) {
   state = await api('state'+(month?'?month='+encodeURIComponent(month):''));
+  if (state.month === pendingIncomeMonth) pendingIncomeMonth = '';
   if (page==='Personas') await loadContacts(contactDetail?.contact.id);
   else render();
 }
@@ -150,6 +152,7 @@ async function exportMonth() {
 function auth(register=false) {
   contactItems=[]; contactDetail=null; contactQuery=''; includeArchived=false;
   page='Inicio';
+  pendingIncomeMonth = '';
   if(demoOnly) {
     layout.innerHTML=`<main id="main" class="auth" tabindex="-1">${brand}<section class="panel"><h1>Probá Nagora Salud</h1><p>Usá datos ficticios. Cada sesión de prueba es independiente y los cambios pueden perderse si el servicio se reinicia.</p>${button('demo','Entrar a la demo',true)}</section></main>`;
     return;
@@ -215,6 +218,11 @@ function commitments() {
 }
 let allIncome=false;
 function incomePage(items,pending,totals,hasMonthIncome) {
+  if (pendingIncomeMonth) {
+    return `<h1 tabindex="-1">Ingresos y honorarios</h1><section class="panel">
+      <p role="status">El ingreso se guardó. No pudimos actualizar el listado.</p>
+      ${button('refresh-income','Actualizar listado',true)}</section>`;
+  }
   const full=allIncome || Boolean(origin || status);
   const emptyIncome = hasMonthIncome && (origin || status) ? '<p>No hay ingresos que coincidan con estos filtros.</p>'+button('clear-income-filters','Quitar filtros') : '<p>'+empty+'</p><p>Usá «Registrar ingreso» para empezar.</p>';
   return `<div class="income-screen">
@@ -650,6 +658,17 @@ async function action(name) {
       formDialog(command==='contact-archive'?'Archivar ficha':'Restaurar ficha','contacts/'+arg+'/'+(command==='contact-archive'?'archive':'restore'),
         '<p>Los ingresos y su historial se conservan.</p>',command==='contact-archive'?'Archivar ficha':'Restaurar ficha');
       break;
+    case 'refresh-income':
+      if (pendingIncomeMonth) {
+        try {
+          await refresh(pendingIncomeMonth);
+          if (page === 'Ingresos') document.querySelector('main h1').focus();
+        } catch (error) {
+          if (!state) throw error;
+          notify('El listado sigue sin actualizarse. Podés volver a intentarlo.');
+        }
+      }
+      break;
     case 'close': dialog.close(); break;
     case 'voice-listen': listenToMovement(); break;
     case 'voice-apply': applyMovementPhrase(); break;
@@ -701,7 +720,12 @@ document.addEventListener('click',async event=>{
   target.disabled=true;
   try { await action(target.dataset.action); }
   catch(error) { notify(error.message); }
-  finally { target.disabled=false; }
+  finally {
+    target.disabled=false;
+    if (target.dataset.action === 'refresh-income' && target.isConnected && document.activeElement === document.body) {
+      target.focus();
+    }
+  }
 });
 document.addEventListener('input',event=>{
   if(event.target.name!=='payer-search') return;
@@ -805,14 +829,26 @@ document.addEventListener('submit',async event=>{
       origin=''; status='';
     }
     const month=form.dataset.endpoint==='movements'?data.day.slice(0,7):previous?.month;
-    await refresh(month);
     const savedIncome = form.dataset.endpoint === 'movements' && data.kind === 'income';
+    try {
+      await refresh(month);
+    } catch (error) {
+      if (!savedIncome || !state) throw error;
+      pendingIncomeMonth = month;
+      render();
+      layout.querySelector('[data-action="refresh-income"]')?.focus();
+      return;
+    }
     document.querySelector(savedIncome ? 'main h1' : 'main').focus();
     if(previous) notify('Guardado. Tus registros están actualizados.');
   } catch(error) {
-    errorBox.textContent=paymentMovement && error instanceof TypeError
-      ? 'No pudimos confirmar el cambio por un problema de conexión. Tus datos siguen acá. Revisá la conexión e intentá otra vez.'
-      : error.message;
+    const movementNetworkError = form.dataset.endpoint === 'movements'
+      && form.isConnected && dialog.open && error instanceof TypeError;
+    errorBox.textContent=movementNetworkError
+      ? 'No pudimos confirmar si se guardó por un problema de conexión. Tus datos siguen acá. Revisá tu conexión y volvé a intentar.'
+      : paymentMovement && error instanceof TypeError
+        ? 'No pudimos confirmar el cambio por un problema de conexión. Tus datos siguen acá. Revisá la conexión e intentá otra vez.'
+        : error.message;
     if (paymentMovement) {
       errorBox.focus();
       if (error.status===409) await refresh().catch(()=>{});

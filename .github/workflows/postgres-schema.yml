@@ -1,0 +1,17 @@
+name: PostgreSQL schema parity — synthetic
+on:
+  pull_request:
+    branches: [fix/demo-startup-fail-closed-37]
+    paths:
+      - 'migrations_postgres/**'
+      - 'tests/postgres/**'
+      - '.github/workflows/postgres-schema.yml'
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/postgres/run-schema.sh

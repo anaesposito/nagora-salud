@@ -1,0 +1,36 @@
+name: PostgreSQL HTTP queued recovery QA
+on:
+  push:
+    branches: [experiment/postgres-dispatch-http-qa-20261204, qa/postgres-operational-controls-20261204, qa/postgres-release-readiness-20261204]
+permissions:
+  contents: read
+jobs:
+  http-dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: nagora_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qa -d nagora_qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NAGORA_QA_POSTGRES_DSN: postgresql://qa:synthetic-only@127.0.0.1:5432/nagora_qa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt "psycopg[binary]==3.2.9"
+      - name: Existing SQLite suite and injection guards
+        run: python -m unittest discover -v
+      - name: HTTP PostgreSQL financial and queued recovery parity
+        run: python postgres_qa_http.py

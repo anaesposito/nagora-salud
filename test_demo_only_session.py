@@ -29,6 +29,33 @@ def local_server(database, demo_only):
 
 
 class DemoOnlySessionTests(unittest.TestCase):
+    def test_startup_defaults_and_public_configuration_fail_closed(self):
+        cases = [
+            ('127.0.0.1', {}, True),
+            ('127.0.0.1', {'NAGORA_DEMO_ONLY':'typo'}, True),
+            ('127.0.0.1', {'NAGORA_DEMO_ONLY':'0'}, False),
+            ('0.0.0.0', {'NAGORA_DEMO_ONLY':'0'}, True),
+            ('127.0.0.1', {'NAGORA_DEMO_ONLY':'0','RENDER':'true'}, True),
+            ('127.0.0.1', {'NAGORA_DEMO_ONLY':'0','RENDER_EXTERNAL_URL':'https://example.test'}, True),
+            ('127.0.0.1', {'NAGORA_DEMO_ONLY':'0','NAGORA_ORIGIN':'https://example.test'}, True),
+        ]
+        for host, settings, expected in cases:
+            with self.subTest(host=host, settings=settings), tempfile.TemporaryDirectory() as folder:
+                with patch.dict(os.environ, settings, clear=True):
+                    with make_server(Path(folder)/'gate.sqlite',host=host,port=0) as server:
+                        self.assertEqual(server.demo_only, expected)
+                        thread = threading.Thread(target=server.serve_forever,daemon=True)
+                        thread.start()
+                        try:
+                            client = Client(server)
+                            self.assertEqual(client.call('/api/config')['demoOnly'],expected)
+                            if expected:
+                                client.call('/api/register',dict(name='QA ficticia',email='gate@example.test',
+                                    password='synthetic password'),expected=404)
+                        finally:
+                            server.shutdown()
+                            thread.join(timeout=5)
+
     def test_old_non_demo_session_is_blocked_after_demo_mode_restart(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / 'gate.sqlite'

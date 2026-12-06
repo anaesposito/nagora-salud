@@ -10,6 +10,8 @@ Todas las rutas están bajo `/api`. Las escrituras usan POST con JSON y deben in
 | POST /logout | objeto vacío |
 | POST /recovery | password. Devuelve un código de recuperación una sola vez |
 | POST /reset | email, code, password. Revoca las sesiones existentes |
+| POST /recovery/email/request | email. Respuesta neutral; sólo con transporte simulado inyectado, no demo |
+| POST /recovery/email/reset | email, code, password. Consume código y revoca sesiones; sólo con transporte simulado inyectado, no demo |
 | GET /state?month=AAAA-MM | Devuelve perfil, entidades, recordatorios, movimientos, totales y fechas |
 | POST /movements | kind (income o expense), source, concept, amount, day. Opcionales payer, due, reference, paid, paid_day, recurrence, confirm_duplicate |
 | POST /movements/{id}/edit | Campos editables del movimiento. Mantiene su historial de pagos |
@@ -51,3 +53,5 @@ otra carga o huellas desactualizadas devuelven 409. Recursos de otra cuenta: 404
 `totals.retained` es el acumulado vigente de retenciones, separado de caja y
 resultado. Las retenciones ya no reducen `activity`. Las nuevas se registran sólo
 por Liquidaciones para exigir clasificación. Ver [reglas y ejemplos](docs/LIQUIDATIONS.md).
+
+Las rutas de recuperación por correo responden 404 sin transporte inyectado o en modo demo. GET /api/config incluye emailRecovery para mostrar los formularios de correo sólo cuando la prueba aislada tiene el transporte. No hay proveedor real ni configuración de envío.

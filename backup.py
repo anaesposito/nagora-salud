@@ -26,6 +26,8 @@ def copy_database(source, destination, restore=False):
                     with dst:
                         dst.execute('DELETE FROM session')
                         dst.execute('DELETE FROM recovery')
+                        if dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_recovery'").fetchone():
+                            dst.execute('DELETE FROM email_recovery')
         return destination
     except Exception:
         destination.unlink(missing_ok=True)

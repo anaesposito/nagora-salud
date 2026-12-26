@@ -9,6 +9,7 @@ let demoOnly=false, emailRecovery=false;
 let pendingIncomeMonth = '';
 let state, page = 'Inicio', origin = '', status = '', noticeTimer;
 let contactItems=[], contactDetail=null, contactQuery='', includeArchived=false;
+let contactRequest=0;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const pesos = cents => {
   const exact = BigInt(cents);
@@ -263,17 +264,26 @@ function projectionDetail(projection, totals) {
 function contactTitle(contact) { return contact.name || 'Ficha sin nombre'; }
 async function loadContacts(ident=null) {
   const snapshot = state;
-  if (ident !== null && ident !== undefined) {
-    const detail=await api('contacts/'+ident);
-    if (state !== snapshot || page!=='Personas') return;
-    contactDetail=detail;
-  } else {
-    const result=await api('contacts?q='+encodeURIComponent(contactQuery)+'&archived='+Number(includeArchived));
-    if (state !== snapshot || page!=='Personas') return;
-    contactItems=result.contacts;
-    contactDetail=null;
+  const request = ++contactRequest;
+  const current = () => state === snapshot && page === 'Personas' && request === contactRequest;
+  try {
+    if (ident !== null && ident !== undefined) {
+      const detail=await api('contacts/'+ident);
+      if (!current()) return false;
+      contactDetail=detail;
+    } else {
+      const result=await api('contacts?q='+encodeURIComponent(contactQuery)+'&archived='+Number(includeArchived));
+      if (!current()) return false;
+      contactItems=result.contacts;
+      contactDetail=null;
+    }
+  } catch (error) {
+    // A superseded read cannot change the current view or its error message.
+    if (!current()) return false;
+    throw error;
   }
   render();
+  return true;
 }
 function contactsPage() {
   if (!contactDetail) {
@@ -637,12 +647,16 @@ async function action(name) {
     case 'demo': await api('demo',{}); await refresh(); break;
     case 'logout': await api('logout',{}); state=null; page='Inicio'; origin=''; status=''; auth(); break;
     case 'page':
+      if (page==='Personas') ++contactRequest;
       page=arg;
-      if(page==='Personas') { contactDetail=null; contactQuery=''; includeArchived=false; await loadContacts(); }
+      if(page==='Personas') {
+        contactDetail=null; contactQuery=''; includeArchived=false;
+        if (!(await loadContacts())) break;
+      }
       else render();
       document.querySelector('main').focus(); break;
-    case 'contacts-list': await loadContacts(); document.querySelector('main').focus(); break;
-    case 'contact-show': await loadContacts(Number(arg)); document.querySelector('main').focus(); break;
+    case 'contacts-list': if (await loadContacts()) document.querySelector('main').focus(); break;
+    case 'contact-show': if (await loadContacts(Number(arg))) document.querySelector('main').focus(); break;
     case 'contact-new': contactForm(); break;
     case 'contact-edit': contactForm(contactDetail.contact); break;
     case 'contact-link':
@@ -759,7 +773,7 @@ document.addEventListener('submit',async event=>{
     includeArchived=values.get('include-archived')==='on';
     const submit=form.querySelector('button[type="submit"]');
     submit.disabled=true;
-    try { await loadContacts(); document.querySelector('[name="contact-query"]').focus(); }
+    try { if (await loadContacts()) document.querySelector('[name="contact-query"]')?.focus(); }
     catch(error) { form.querySelector('.error').textContent=error.message; }
     finally { submit.disabled=false; }
     return;
